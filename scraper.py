@@ -899,7 +899,19 @@ class BandcampScraper:
             except Exception as e:
                 logger.warning(f"Failed to set stealth session: {e}")
         # Always ensure requests is available for fallback
-        import requests
+        try:
+            from curl_cffi.requests import get, post as curl_get, curl_post
+            session = curl_get.Session()
+            session.headers.update({"User-Agent": USER_AGENT})
+        except ImportError:
+            import requests
+            session = requests.Session()
+            session.headers.update({"User-Agent": USER_AGENT})
+        except Exception:
+            import requests
+            session = requests.Session()
+            session.headers.update({"User-Agent": USER_AGENT})
+        self.session = session
         
         # Import and patch BandCamp to use stealth session
         try:
@@ -1132,11 +1144,20 @@ class BandcampScraper:
             return None
         
         try:
-            if method == "POST":
-                resp = self.session.post(url, timeout=20, **kwargs)
-            else:
-                resp = self.session.get(url, timeout=20, **kwargs)
-
+            # Use curl_cffi session when available
+            try:
+                from curl_cffi import requests as curl_requests
+                if method == "POST":
+                    resp = curl_requests.post(url, timeout=20, **kwargs)
+                else:
+                    resp = curl_requests.get(url, timeout=20, **kwargs)
+            except ImportError:
+                # Fallback to regular requests
+                if method == "POST":
+                    resp = self.session.post(url, timeout=20, **kwargs)
+                else:
+                    resp = self.session.get(url, timeout=20, **kwargs)
+            
             if resp.status_code == 200:
                 self.consecutive_blocks = 0
                 return resp
