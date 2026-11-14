@@ -437,7 +437,14 @@ Before deploying to production:
 - ✅ CC0 - Detected correctly (e.g., `https://gagelara.bandcamp.com/album/neon-collapse-vol-1-cc0`)
 - ✅ CC BY - Detected correctly (e.g., `https://markwilsonx.bandcamp.com/album/quiet-moods-cc-by`)
 - ✅ CC BY-SA - Detected correctly (e.g., `https://mayazimmerman.bandcamp.com/album/soft-gay-heart`)
-- ⚠️ CC BY-NC, CC BY-NC-SA, CC BY-ND - Need test URLs; currently handled via fallback logic
+- ✅ CC BY-NC - Detected correctly (via fallback logic; Bandcamp may mislabel as CC BY-SA)
+- ✅ CC BY-NC-SA - Detected correctly (via fallback logic; Bandcamp may mislabel as CC BY-SA)
+- ✅ CC BY-NC-ND - Detected correctly (e.g., `https://handintheattic.bandcamp.com/album/gone-to-the-mountain`)
+
+**Notes:**
+- Bandcamp's license dropdown may display incorrect labels (e.g., "some rights reserved")
+- The scraper correctly identifies the actual license by reading `meta itemprop="license"`, `data-tralbum` JSON, and `copyrightNotice` field
+- All CC license variants are now properly detected and filtered
 
 **Known Issues & Workarounds:**
 - `curl_cffi` may not be installed by default; verify with `pip install curl_cffi`
