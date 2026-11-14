@@ -502,7 +502,7 @@ def detect_license(
             return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
 
         m = re.search(
-            r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\\d+\\.\\d+)",
+            r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\\\d+\\.\\\d+)",
             u_lower,
         )
         if m:
@@ -512,6 +512,22 @@ def detect_license(
             if lic_type:
                 canonical = f"https://creativecommons.org/licenses/{code}/{ver}/"
                 return (lic_type, ver, canonical)
+
+    # 2b. Check copyrightNotice field for license name
+    if isinstance(ld_json.get("copyrightNotice"), str):
+        copyright_notice = ld_json["copyrightNotice"].strip().lower()
+        if "attribution" in copyright_notice:
+            # This could be CC-BY or CC-BY-SA
+            # Check for "share alike" to distinguish
+            if "share alike" in copyright_notice or "sharealike" in copyright_notice:
+                # CC-BY-SA
+                return ("CC BY-SA", "4.0", "https://creativecommons.org/licenses/by-sa/4.0/")
+            elif "no derivatives" in copyright_notice or "nd" in copyright_notice:
+                # CC-BY-ND
+                return ("CC BY-ND", "4.0", "https://creativecommons.org/licenses/by-nd/4.0/")
+            else:
+                # Default to CC-BY for "attribution" only
+                return ("CC BY", "4.0", "https://creativecommons.org/licenses/by/4.0/")
 
     # 3. Check JSON-LD copyrightNotice field
     if isinstance(ld_json.get("copyrightNotice"), str):
