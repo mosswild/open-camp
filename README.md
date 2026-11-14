@@ -68,7 +68,7 @@ open-camp/
                  └────────────────────────── Round-Trip <───────────────────────────┘
 ```
 
-* **LinuxServer-Style Container Storage (`DATA_DIR=/config/data`):** Matches the deployment convention of `centrd`, `FTMS-rower`, and `qr8`. Inside Docker, persistent state (`opencamp.db` and `scraper_config.json`) lives in `/config/data` mapped to `./config` on the host (e.g., `/volume1/docker/open-camp/config` on Synology NAS) with `PUID`/`PGID` ownership managed by `docker-entrypoint.sh`. Bare-metal runs default `DATA_DIR` to `./data`.
+* **LinuxServer-Style Container Storage (`DATA_DIR=/config/data`):** Matches the deployment convention of `centrd`, `FTMS-rower`, and `qr8`. Inside Docker, persistent state (`opencamp.db` and `scraper_config.json`) lives in `/config/data` mapped to `./config` on the host (e.g., `/volume1/docker/open-camp/config:/config` on Synology NAS) with `PUID`/`PGID` ownership managed by `docker-entrypoint.sh`. Bare-metal runs default `DATA_DIR` to `./data`.
 * **Subpath & Reverse Proxy Routing (`/open-camp` & `/`):** `server.py` includes FastAPI prefix middleware supporting both root (`/`) and subpath (`/open-camp/`) access (`http://<SERVER-IP>:8080/open-camp`), matching GitHub Pages (`https://<user>.github.io/open-camp/`) and home server reverse proxy conventions. Also sets `Cache-Control: no-cache` headers on `.html`, `.js`, and `.css` responses.
 * **Single Source of Truth Scraping + Auto-Push to GitHub Pages:** All scraping runs from your home server's residential IP (avoiding Bandcamp datacenter IP blocks) using `${DATA_DIR}/opencamp.db` (`seen_urls` table) for deduplication. When a scheduled or manual scrape finishes, `scraper.py` exports a minified `data/catalog.json` and commits it directly to GitHub via `PUT https://api.github.com/repos/{GITHUB_REPO}/contents/data/catalog.json` (using `GITHUB_TOKEN`), automatically updating your live GitHub Pages site without needing GitHub Actions or `git` CLI inside the container.
 * **Studio-Only Scraper Modal:** In Public Mode (GitHub Pages), scraper controls are completely hidden. When running in Studio Mode on the home server (`server.py`), a **`⚙ Scraper`** button in the header opens a modal to configure focus tags/licenses, set the automated scrape schedule, index a specific Bandcamp artist's `/music` discography, or trigger an on-demand scrape + GitHub push with live progress status.
@@ -109,7 +109,7 @@ open-camp/
     > Bandcamp's `/search` endpoint sits behind a Fastly bot challenge that rejects vanilla `requests` TLS fingerprints. A blocked search raises `BandcampBlocked`. Keyword search and tag search both use that endpoint. Album and track page fetches are unaffected. For live search, install the `[stealth]` extra and set `PYBANDCAMP_TRANSPORT=curl_cffi` (see [`docs/transport.md`](https://github.com/LeMetadatarr/py_bandcamp/blob/dev/docs/transport.md) in the upstream repo). Playwright is not required.
     >
     > *(Note: Depending on your network/IP, direct album and artist page fetches with plain `requests` can also hit Fastly's Client Challenge; `scraper.py` stops cleanly if challenged. `--seed-ccbc` and `--seed-musicbrainz` do not query Bandcamp directly.)*
-* **SQLite Deduplication & GitHub Auto-Push (`opencamp.db` $\rightarrow$ `catalog.json`):** Maintains a `seen_urls` table (`album_url` as `PRIMARY KEY`) in `${DATA_DIR}/opencamp.db` so interrupted runs never corrupt data and previously evaluated URLs (including rejected non-CC releases) are never re-fetched. On completion (or clean stop), exports minified `data/catalog.json` and, when `GITHUB_TOKEN` and `GITHUB_REPO` are configured, commits it to `main` via the GitHub Contents REST API.
+* **SQLite Deduplication & GitHub Auto-Push (`opencamp.db` → `catalog.json`):** Maintains a `seen_urls` table (`album_url` as `PRIMARY KEY`) in `${DATA_DIR}/opencamp.db` so interrupted runs never corrupt data and previously evaluated URLs (including rejected non-CC releases) are never re-fetched. On completion (or clean stop), exports minified `data/catalog.json` and, when `GITHUB_TOKEN` and `GITHUB_REPO` are configured, commits it to `main` via the GitHub Contents REST API.
 * **Metadata & License Extraction (`py_bandcamp` + `BeautifulSoup`):**
   * Extracts `title`, `artist`, `album_url`, `embed_id`, `cover_url`, `tags` (lowercase list), `minimum_price` (float), `release_date` (ISO date), `scraped_at` (ISO timestamp), `tracks` (`[{title, track_url, duration}]` with duration in seconds), `license_type` (`CC0`, `CC BY`, `CC BY-SA`, `CC BY-ND`, `CC BY-NC`, `CC BY-NC-SA`, `CC BY-NC-ND`), `license_version` (`3.0` or `4.0`), canonical `license_url`, and `custom_credit_note` (any sentence in album notes mentioning `"credit"` or `"attribution"`). Logs clear warnings and skips individual malformed releases if Bandcamp's unofficial JSON/HTML markup changes.
   * If footer says "All Rights Reserved" but tags or description explicitly declare `"CC0"` or `"public domain"`, classify as `CC0` (`https://creativecommons.org/publicdomain/zero/1.0/`).
@@ -156,20 +156,20 @@ Both tools share the exact same generic playlist schema—supporting both **indi
    * **Active vs. Archived Playlists:** Completed video playlists can be toggled to **Archived** (`isArchived: true`), hiding them from the active stash popover while keeping their tracklists and YouTube credits permanently browsable under an **Archived** filter.
 2. **Manual JSON Export/Import (All Users) & Delta-Tracked 1-Tap LAN Sync (Self-Hosted Users):**
    * **Standalone Public Usage (`Export JSON` / `Import JSON`):** Any visitor using the public GitHub Pages app can export all of their playlists and curation state as an `opencamp-playlists.json` file and import it on another device or browser at any time—no home server required.
-   * **Optional 1-Tap Two-Way LAN Sync with `lastSyncedAt` Delta Tracking:** If a user configures an optional `Home Server URL` (e.g., `http://192.168.1.x:8080/open-camp` or `http://opencamp.local:8080`) in `localStorage`, the Playlists drawer reveals a **"Sync with Home Server"** button:
-     * **Step 1 (Phone $\rightarrow$ Server Delta):** To prevent "zombie tracks" (re-uploading items that were previously synced and later deleted on the home server), the phone stores a `lastSyncedAt` timestamp and only compresses playlists/items added or modified *after* `lastSyncedAt` into `<Home Server URL>/sync?return=<github-pages-url>#data=<encoded>`.
-     * **Step 2 (Merge in SQLite):** The self-hosted server's `/sync` page decodes `#data` client-side and `POST`s it (same-origin `http` $\rightarrow$ `http`, no size limit) to `POST /api/playlists/merge`, which merges new additions by `id` (or case-insensitive `name`) without overwriting existing `usedInCut` flags, `note`, or `timestamp` fields in SQLite, and returns the authoritative playlist state.
-     * **Step 3 (Server $\rightarrow$ Phone Round-Trip):** The `/sync` page automatically redirects back to `<github-pages-url>#sync_result=<lz-compressed-merged-playlists>`, replacing the phone's `localStorage` playlists with the server's authoritative state, updating `lastSyncedAt`, and displaying a `"✓ Synced"` toast.
+   * **Optional 1-Tap Two-Way LAN Sync with `lastSyncedAt` Delta Tracking:** If a user configures an optional `Home Server URL` (e.g., `http://192.168.1.x:8080/open-camp` or `http://opencamp.local:8080`) in `localStorage`, the Playlists drawer reveals a **""Sync with Home Server""** button:
+     * **Step 1 (Phone → Server Delta):** To prevent ""zombie tracks"" (re-uploading items that were previously synced and later deleted on the home server), the phone stores a `lastSyncedAt` timestamp and only compresses playlists/items added or modified *after* `lastSyncedAt` into `<Home Server URL>/sync?return=<github-pages-url>#data=<encoded>`.
+     * **Step 2 (Merge in SQLite):** The self-hosted server's `/sync` page decodes `#data` client-side and `POST`s it (same-origin `http` → `http`, no size limit) to `POST /api/playlists/merge`, which merges new additions by `id` (or case-insensitive `name`) without overwriting existing `usedInCut` flags, `note`, or `timestamp` fields in SQLite, and returns the authoritative playlist state.
+     * **Step 3 (Server → Phone Round-Trip):** The `/sync` page automatically redirects back to `<github-pages-url>#sync_result=...`, replacing the phone's `localStorage` playlists with the server's authoritative state, updating `lastSyncedAt`, and displaying a `"✓ Synced"` toast.
 3. **Bandcamp Playlist & Wishlist Two-Way Connectivity:**
-   * **Pull from Bandcamp $\rightarrow$ `open-camp` (Zero-Auth):** Paste any public Bandcamp Fan Playlist URL (`https://bandcamp.com/{user}/playlist/{slug}`) or Fan Wishlist/Collection URL (`https://bandcamp.com/{user}/wishlist`) into the Studio modal—or set `bandcamp_username` in `scraper_config.json` for scheduled syncs. `server.py` parses Bandcamp's embedded `data-blob` / fancollection JSON, scrapes and verifies the Creative Commons license of any unindexed releases into `opencamp.db`, and creates/merges the corresponding playlist in `open-camp`.
-   * **Push from `open-camp` $\rightarrow$ Bandcamp:**
+   * **Pull from Bandcamp → `open-camp` (Zero-Auth):** Paste any public Bandcamp Fan Playlist URL (`https://bandcamp.com/{user}/playlist/{slug}`) or Fan Wishlist/Collection URL (`https://bandcamp.com/{user}/wishlist`) into the Studio modal—or set `bandcamp_username` in `scraper_config.json` for scheduled syncs. `server.py` parses Bandcamp's embedded `data-blob` / fancollection JSON, scrapes and verifies the Creative Commons license of any unindexed releases into `opencamp.db`, and creates/merges the corresponding playlist in `open-camp`.
+   * **Push from `open-camp` → Bandcamp:**
      * *Note on Bandcamp's platform rules:* Bandcamp only allows tracks you have *already purchased* in your Collection to be added to native Bandcamp Fan Playlists, while unpurchased albums can be saved to your Bandcamp Wishlist.
-     * **Batch Open Helper (Zero-Auth):** Every playlist includes an **"↗ Open Unpurchased on Bandcamp"** action to quickly claim (`$0`) or purchase shortlisted releases.
-     * **Authenticated Wishlist / Playlist Push (`BANDCAMP_IDENTITY`):** If an optional logged-in Bandcamp session cookie (`BANDCAMP_IDENTITY` in `.env`) is provided to `server.py`, clicking **"Sync to Bandcamp"** on a playlist pushes unpurchased albums to your **Bandcamp Wishlist** (so they appear in the Bandcamp mobile app) and syncs purchased Collection tracks to a **Bandcamp Fan Playlist**.
+     * **Batch Open Helper (Zero-Auth):** Every playlist includes an **""↗ Open Unpurchased on Bandcamp""** action to quickly claim (`$0`) or purchase shortlisted releases.
+     * **Authenticated Wishlist / Playlist Push (`BANDCAMP_IDENTITY`):** If an optional logged-in Bandcamp session cookie (`BANDCAMP_IDENTITY` in `.env`) is provided to `server.py`, clicking **""Sync to Bandcamp""** on a playlist pushes unpurchased albums to your **Bandcamp Wishlist** (so they appear in the Bandcamp mobile app) and syncs purchased Collection tracks to a **Bandcamp Fan Playlist**.
 4. **Multi-Video Shortlisting, Post-Production & Attribution (Works in Both Public & Self-Hosted Modes):**
    * Browse your **General Stash** or pinned recurring-favorites playlists and assign tracks to one or more per-video project playlists via the playlist popover so you never have to re-search the full catalog when starting a new edit.
    * **Per-Playlist Cut State & Global Usage Badge:** `usedInCut`, `timestamp`, and `edited` are scoped per-playlist (`(playlist_id, album_url, track_title)`), so the same track can be shortlisted or used at different timestamps across multiple video playlists independently. In Discover and **General Stash**, any track or album with `usedInCut: true` in one or more playlists displays a subtle **`✓ Used in N playlists`** badge (showing the playlist names on hover/tap) so you can tell at a glance if you've already used a song in a past video.
-   * Inside any playlist (whether stored in browser `localStorage` on GitHub Pages or in SQLite on the Home Server), click **`↗ Bandcamp`** to open the release page and purchase/download lossless WAV/FLAC files only for the tracks you actually need, check **`✓ Used in Cut`** on final selections, enter optional chapter timestamps (e.g., `0:00 Intro`), toggle `Edited/trimmed for video` (default ON), and click **"Copy All Credits for YouTube"**:
+   * Inside any playlist (whether stored in browser `localStorage` on GitHub Pages or in SQLite on the Home Server), click **`↗ Bandcamp`** to open the release page and purchase/download lossless WAV/FLAC files only for the tracks you actually need, check **`✓ Used in Cut`** on final selections, enter optional chapter timestamps (e.g., `0:00 Intro`), toggle `Edited/trimmed for video` (default ON), and click **""Copy All Credits for YouTube""**:
      * *Standard CC:* `Music: "[Track]" by [Artist] ([Source URL]) — Licensed under [License Type] [Version] ([License URL]). Edited/trimmed for video.`
      * *ShareAlike (`-SA`):* Appends `; this video is shared under [License Type] [Version].`
      * *CC0:* `Music: "[Track]" by [Artist] ([Source URL]) — CC0 / Public Domain (No attribution required).`
@@ -262,38 +262,93 @@ uvicorn server:app --host 0.0.0.0 --port 8080
 
 ---
 
-## 7. Staged Development & Verification Plan
+## 7. Testing & Verification
 
-- [ ] **Phase 1: Database Schema & Scraper (`scraper.py` + `data/catalog.json`)**
-  - Create `requirements.txt`, `.gitignore`, `data/scraper_config.json`, and SQLite schema (`albums`, `seen_urls`, `playlists`, `playlist_items`).
-  - Build `scraper.py` with Bandcamp Discover/tag crawling, single `--url` and `--artist` lookup, CC license + track duration extraction, and minified `data/catalog.json` export.
-  - **Verification Gate:**
-    - [ ] `python scraper.py --url <album-url>` and `python scraper.py --artist https://holiznacc0.bandcamp.com --limit 5` accurately extract `embed_id`, `license_type` (including text-declared `CC0`), `minimum_price`, `release_date`, `scraped_at`, and track `duration`s.
-    - [ ] `python scraper.py --tags "folk,ambient" --limit 10` populates `opencamp.db` (`albums` and `seen_urls`) and exports valid, minified `data/catalog.json`.
-    - [ ] Re-running the same scrape command skips already-checked URLs in `seen_urls` with zero redundant album page fetches.
-- [ ] **Phase 2: Standalone Public Web App (`index.html`, `style.css`, `app.js`, `manifest.json`)**
-  - Build the responsive warm dark-mode UI, mobile filter drawer, `AND`/`OR`/`NOT` tag chips, license presets/checkboxes, duration filter, `$0` NYP toggle, and persistent floating bottom Bandcamp player.
-  - Implement the `localStorage` playlist system (`General Stash` + custom playlists, track vs. whole-album stashing, vibe `note`, `isArchived`, **`✓ Used in Cut`**, YouTube TASL credit generator, and **Export / Import JSON**).
-  - **Verification Gate:**
-    - [ ] Filter presets (`Non-Monetized Vlog Safe`, `Monetization Safe`, `All CC`), `AND`/`OR`/`NOT` tag chips, track duration filter (`< 2m`, `2–5m`, `5m+`), `$0` NYP toggle, and all 4 sorts filter cards instantaneously and sync to the URL hash.
-    - [ ] Clicking **`▶ Preview`** loads Bandcamp's `EmbeddedPlayer` into the bottom bar, clicking another track replaces the iframe without overlapping audio, and mobile viewports (`< 640px`) collapse filters into the **`Filters (N)`** drawer.
-    - [ ] Stashing both individual tracks and whole albums (`itemType: "album"`), adding a vibe `note`, expanding a stashed album inside a playlist to select a track, checking per-playlist **`✓ Used in Cut`** + `timestamp`, and seeing the **`✓ Used in N playlists`** badge in Discover / General Stash all work.
-    - [ ] Toggling `isArchived` hides completed playlists from the active stash popover; **"Copy All Credits for YouTube"** produces compliant TASL output for `CC0`, `CC BY`, and `-SA`; and **Export / Import JSON** cleanly backs up and restores state.
-- [ ] **Phase 3: Studio FastAPI Backend (`server.py`) & Two-Way LAN Sync**
-  - Build `server.py` with `/open-camp` subpath middleware, `/api/health`, `/api/catalog`, and SQLite playlist CRUD endpoints.
-  - Connect `app.js` to switch to SQLite persistence in Studio Mode and implement the `/sync?return=...#data=...` round-trip LAN sync with `lastSyncedAt` delta merging.
-  - **Verification Gate:**
-    - [ ] Both `http://localhost:8080/` and `http://localhost:8080/open-camp/` auto-detect **Studio Mode** (`GET /api/health`) and persist all playlist edits in `opencamp.db` across refreshes and browsers.
-    - [ ] Stashing tracks in Public Mode and clicking **"Sync with Home Server"** navigates to `:8080/open-camp/sync`, merges into SQLite, redirects back with `#sync_result=...`, and shows `"✓ Synced"`.
-    - [ ] Deleting a synced track in Studio Mode and syncing again from Public Mode confirms the deleted track stays deleted (`lastSyncedAt` delta check prevents zombie re-uploads).
-- [ ] **Phase 4: Studio `⚙ Scraper` Modal, Scheduler, GitHub Auto-Push & Bandcamp Sync**
-  - Add `/api/scraper/*` and `/api/bandcamp/*` endpoints plus the Studio-only **`⚙ Scraper`** modal: live background scrape progress, configurable `asyncio` schedule, GitHub Contents API auto-push (`GITHUB_TOKEN`), and Bandcamp Playlist/Wishlist import & export (`BANDCAMP_IDENTITY`).
-  - **Verification Gate:**
-    - [ ] **`⚙ Scraper`** button is visible in Studio Mode and hidden in Public Mode.
-    - [ ] Triggering a scrape or single URL lookup from the modal shows live progress (`evaluated_count`, `saved_count`, current tag pair), **`■ Stop`** halts cleanly while saving progress, and new releases appear in the UI catalog.
-    - [ ] Saving schedule changes (`schedule_enabled`, `schedule_interval_hours`, `schedule_time`) updates `scraper_config.json` and recalculates `next_run_at` immediately without a server restart.
-    - [ ] Pasting a public Bandcamp Fan Playlist or `/wishlist` URL imports its releases into an `open-camp` playlist; **"↗ Open Unpurchased on Bandcamp"** works; and **`↑ Push Catalog to GitHub`** commits `data/catalog.json` via the GitHub Contents API.
-- [ ] **Phase 5: Docker & Synology NAS Packaging**
-  - Add `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` (`PUID`/`PGID` mapping, `/config` mount, port `8080` healthcheck), `.env.example`, `.dockerignore`, and `docs/DOCKER_SYNOLOGY.md`.
-  - **Verification Gate:**
-    - [ ] `docker compose up -d --build` builds cleanly, maps `PUID`/`PGID` ownership on `./config/data/opencamp.db`, reaches `healthy` status in `docker ps`, serves Studio Mode on `:8080` and `:8080/open-camp`, and retains all data across `docker compose restart`.
+### Stealth Mode Verification
+
+The scraper now uses py_bandcamp's stealth mode (via `curl_cffi`) by default to bypass Bandcamp's Fastly JS challenge. This is configured by setting `PYBANDCAMP_TRANSPORT=curl_cffi` in the environment.
+
+To test stealth mode on a specific track:
+
+```bash
+# Set the transport env var
+export PYBANDCAMP_TRANSPORT=curl_cffi
+
+# Test with a specific track URL
+python scraper.py --url https://holiznacc0.bandcamp.com/track/city-in-the-rearview
+```
+
+Expected output:
+```
+Testing scraper on track: https://holiznacc0.bandcamp.com/track/city-in-the-rearview
+============================================================
+Processing URL (force=True)...
+✅ SUCCESS!
+Title: City In The Rearview
+Artist: Holizna
+License: CC0
+License Version: 1.0
+License URL: https://creativecommons.org/publicdomain/zero/1.0/
+Price: $1.50
+Tags: alternative, beats, experimental, folk, rap, rock, pittsburgh
+Tracks: 1
+```
+
+### Seed Modes
+
+* **`--seed-ccbc`**: Preload from the public `handeyeco/cc-bc` GitHub dataset (licenses.json, tags.json, urls.json).
+* **`--seed-musicbrainz`**: Query MusicBrainz WS/2 API for Bandcamp-linked CC/CC0 releases.
+
+### CLI Usage
+
+```bash
+# Tag-based scraping
+python scraper.py --tags "ambient,folk" --limit 50 --delay 1.5
+
+# Artist discography scraping
+python scraper.py --artist https://holiznacc0.bandcamp.com --limit 50
+
+# Single album/track lookup
+python scraper.py --url https://jamesblanco.bandcamp.com/album/the-galaxy-of-creation
+
+# Bandcamp playlist import
+python scraper.py --bandcamp-playlist https://bandcamp.com/user/playlist/slug
+
+# Seed from cc-bc dataset
+python scraper.py --seed-ccbc --limit 100
+
+# Seed from MusicBrainz
+python scraper.py --seed-musicbrainz --limit 50
+
+# Push to GitHub after scraping
+python scraper.py --tags "ambient" --push
+
+# Combined command with multiple options
+python scraper.py --tags "ambient,folk" --seed-ccbc --limit 100 --push
+```
+
+---
+
+## 8. License
+
+MIT License
+
+Copyright (c) 2024 open-camp contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
