@@ -849,8 +849,8 @@ class BandcampScraper:
         if transport:
             try:
                 from py_bandcamp import set_session
-                from curl_cffi import requests as curl_requests
-                stealth_session = curl_requests.Session()
+                from curl_cffi.requests import get, post as curl_get, curl_post
+                stealth_session = curl_get.Session()
                 stealth_session.headers.update({
                     "Accept": "application/json, text/javascript, */*; q=0.01",
                     "Accept-Language": "en-US,en;q=0.5",
@@ -858,6 +858,21 @@ class BandcampScraper:
                 })
                 set_session(stealth_session)
                 logger.info(f"Using py_bandcamp stealth session with {transport}")
+                
+                # Patch requests.get/post to use curl_cffi (bypasses Fastly)
+                import requests
+                original_get = requests.get
+                original_post = requests.post
+                
+                def patched_get(*args, **kwargs):
+                    return curl_get(*args, **kwargs)
+                
+                def patched_post(*args, **kwargs):
+                    return curl_post(*args, **kwargs)
+                
+                requests.get = patched_get
+                requests.post = patched_post
+                logger.info("Patched requests.get/post to use curl_cffi")
             except ImportError:
                 logger.warning("curl_cffi not installed; falling back to default session")
             except Exception as e:
@@ -1089,15 +1104,15 @@ class BandcampScraper:
             return None
 
     def fetch_with_stealth(self, url: str, method: str = "GET", **kwargs: Any) -> Optional[requests.Response]:
-        """Fetch URL using py_bandcamp's stealth session for Bandcamp pages."""
+        """Fetch URL using the stealth session for Bandcamp pages."""
         if self.should_stop():
             return None
         
         try:
             if method == "POST":
-                resp = self.pybc.session.post(url, timeout=20, **kwargs)
+                resp = self.session.post(url, timeout=20, **kwargs)
             else:
-                resp = self.pybc.session.get(url, timeout=20, **kwargs)
+                resp = self.session.get(url, timeout=20, **kwargs)
 
             if resp.status_code == 200:
                 self.consecutive_blocks = 0
