@@ -462,6 +462,7 @@ def detect_license(
     ld_json: Dict[str, Any],
     tags: List[str],
     description_text: str,
+    current: Dict[str, Any] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """
     Determine (license_type, license_version, license_url) for a Bandcamp page.
@@ -469,6 +470,7 @@ def detect_license(
     """
     tags_lower = {t.lower().strip() for t in tags}
     desc_lower = (description_text or "").lower()
+    current = current or {}
 
     # 1. Explicit CC0 / Public Domain override in tags or album description
     # (Bandcamp's native license dropdown does not have a CC0 option, so CC0 creators
@@ -484,14 +486,7 @@ def detect_license(
     if (tags_lower & cc0_tag_markers) or any(re.search(p, desc_lower) for p in cc0_text_patterns):
         return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
 
-    # 2. Check for "Attribution" license (CC0) with CC0 declaration in description
-    # This handles artists who use "Attribution" as the license name but declare CC0
-    if ("attribution" in tags_lower or "attribution" in desc_lower) and \
-       ("cc0" in desc_lower or "public domain" in desc_lower or "no copyright" in desc_lower or
-        "this music is creative commons" in desc_lower or "cc0 music" in desc_lower):
-        return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
-
-    # 3. Check license URL in JSON-LD or HTML anchor tags
+    # 2. Check license URL in JSON-LD or HTML anchor tags
     candidate_urls: List[str] = []
     if isinstance(ld_json.get("license"), str):
         candidate_urls.append(ld_json["license"])
@@ -518,7 +513,7 @@ def detect_license(
                 canonical = f"https://creativecommons.org/licenses/{code}/{ver}/"
                 return (lic_type, ver, canonical)
 
-    # 4. Check JSON-LD copyrightNotice field
+    # 3. Check JSON-LD copyrightNotice field
     if isinstance(ld_json.get("copyrightNotice"), str):
         copyright_notice = ld_json["copyrightNotice"].strip().lower()
         if copyright_notice == "attribution":
@@ -528,9 +523,9 @@ def detect_license(
             if ("cc0" in publisher_desc or "public domain" in publisher_desc or "no copyright" in publisher_desc or "this music is creative commons" in publisher_desc):
                 return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
 
-    # 5. Fallback: Check explicit CC license declaration in description text
+    # 4. Fallback: Check explicit CC license declaration in description text
     text_cc_match = re.search(
-        r"\bcc[\s-]+(by(?:[\s-]+nc)?(?:[\s-]+sa|[\s-]+nd)?)(?:\s+(\d\.\d))?\b",
+        r"\bcc[\s-]+(by(?:[\s-]+nc)?(?:[\s-]+sa|[\s-]+nd)?)(?:\s+(\d\\.\\d))?\b",
         desc_lower,
     )
     if text_cc_match:
@@ -541,7 +536,7 @@ def detect_license(
             canonical = f"https://creativecommons.org/licenses/{raw_code}/{ver}/"
             return (lic_type, ver, canonical)
 
-    # 6. Check JSON-LD additionalProperty for license_name
+    # 5. Check JSON-LD additionalProperty for license_name
     if isinstance(ld_json.get("additionalProperty"), list):
         for prop in ld_json["additionalProperty"]:
             if isinstance(prop, dict) and prop.get("name") == "license_name":
@@ -552,6 +547,19 @@ def detect_license(
                     publisher_desc = str(publisher.get("description", "")).lower()
                     if ("cc0" in publisher_desc or "public domain" in publisher_desc or "no copyright" in publisher_desc or "this music is creative commons" in publisher_desc):
                         return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
+
+    # 6. Special case: Bandcamp numeric license type 6 says "CC BY" but page declares CC0
+    # Check data-tralbum current.license_type for numeric value
+    if isinstance(current, dict) and current.get("license_type") is not None:
+        try:
+            lic_num = int(current["license_type"])
+            if lic_num == 6:
+                # Bandcamp sometimes shows 6 for CC BY but page says CC0 - check description
+                desc_text = desc_lower
+                if "cc0" in desc_text or "public domain" in desc_text or "no copyright" in desc_text:
+                    return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
+        except (TypeError, ValueError, KeyError):
+            pass
 
     return None
 
@@ -715,7 +723,7 @@ def parse_album_html(html_text: str, page_url: str) -> Optional[Dict[str, Any]]:
     full_description = "\n".join(desc_parts)
 
     # Detect Creative Commons License
-    lic_info = detect_license(soup, ld_json, tag_list, full_description)
+    lic_info = detect_license(soup, ld_json, tag_list, full_description, current)
     if lic_info:
         license_type, license_version, license_url = lic_info
     else:
@@ -854,6 +862,68 @@ class BandcampScraper:
                 logger.warning("curl_cffi not installed; falling back to default session")
             except Exception as e:
                 logger.warning(f"Failed to set stealth session: {e}")
+        
+        # Import and patch BandCamp to use stealth session
+        try:
+            from py_bandcamp import BandCamp as PyBandCamp
+            self._original_search = PyBandCamp.search
+            @classmethod
+            def stealth_search(cls, name, albums=True, tracks=True, artists=True,
+                             labels=False, max_pages=10, _page=1, _seen=None):
+                """Search using stealth session instead of requests.get."""
+                _seen = _seen or set()
+                
+                # Use Bandcamp's item_type filter when only one type is requested
+                if tracks and not albums and not artists and not labels:
+                    item_type = "t"
+                elif albums and not tracks and not artists and not labels:
+                    item_type = "a"
+                elif artists and not albums and not tracks and not labels:
+                    item_type = "b"
+                else:
+                    item_type = None
+                
+                params = {"page": _page, "q": name}
+                if item_type:
+                    params["item_type"] = item_type
+                
+                # Use stealth session
+                from curl_cffi import requests as curl_requests
+                resp = curl_requests.get('http://bandcamp.com/search', params=params)
+                
+                from bs4 import BeautifulSoup
+                soup = BeautifulSoup(resp.content, 'html.parser')
+                
+                page_results = []
+                for item in soup.find_all("li", class_="searchresult"):
+                    item_type_text = item.find('div', class_='itemtype').text.strip().lower()
+                    if item_type_text == "album" and albums:
+                        data = PyBandCamp._parse_album(item)
+                    elif item_type_text == "track" and tracks:
+                        data = PyBandCamp._parse_track(item)
+                    elif item_type_text == "artist" and artists:
+                        data = PyBandCamp._parse_artist(item)
+                    elif item_type_text == "label" and labels:
+                        data = PyBandCamp._parse_label(item)
+                    else:
+                        continue
+                    if data is None or str(data) in _seen:
+                        continue
+                    _seen.add(str(data))
+                    page_results.append(data)
+                    yield data
+                    
+                    if not page_results or _page >= max_pages:
+                        return
+                    yield from stealth_search(name, albums=albums, tracks=tracks,
+                                              artists=artists, labels=labels,
+                                              max_pages=max_pages, _page=_page + 1,
+                                              _seen=_seen)
+            
+            PyBandCamp.search = stealth_search
+            logger.info("Patched BandCamp.search to use stealth session")
+        except Exception as e:
+            logger.warning(f"Failed to patch BandCamp.search: {e}")
         
         self.pybc = BandCamp()
         self.session = requests.Session()
@@ -1018,6 +1088,29 @@ class BandcampScraper:
             logger.warning("Request error on %s: %s", url, exc)
             return None
 
+    def fetch_with_stealth(self, url: str, method: str = "GET", **kwargs: Any) -> Optional[requests.Response]:
+        """Fetch URL using py_bandcamp's stealth session for Bandcamp pages."""
+        if self.should_stop():
+            return None
+        
+        try:
+            if method == "POST":
+                resp = self.pybc.session.post(url, timeout=20, **kwargs)
+            else:
+                resp = self.pybc.session.get(url, timeout=20, **kwargs)
+
+            if resp.status_code == 200:
+                self.consecutive_blocks = 0
+                return resp
+            if resp.status_code in (429, 403):
+                logger.warning("HTTP %d on %s", resp.status_code, url)
+                return None
+            logger.warning("HTTP %d on %s", resp.status_code, url)
+            return None
+        except requests.RequestException as exc:
+            logger.warning("Request error on %s: %s", url, exc)
+            return None
+
     def process_release_url(
         self, url: str, force: bool = False
     ) -> Optional[Dict[str, Any]]:
@@ -1030,13 +1123,18 @@ class BandcampScraper:
             self.skipped_seen_count += 1
             return self.get_album_from_db(norm_url)
 
-        resp = self.fetch_with_backoff(norm_url)
+        # Use py_bandcamp's stealth session for Bandcamp pages
+        self._emit_progress(f"Fetching URL with stealth: {norm_url}")
+        fetch_resp = self.fetch_with_stealth(norm_url)
+        if not fetch_resp:
+            # If stealth fetch fails, try regular fetch as fallback
+            fetch_resp = self.fetch_with_backoff(norm_url)
         time.sleep(self.delay)
-        if not resp:
+        if not fetch_resp:
             return None
 
         self.evaluated_count += 1
-        album = parse_album_html(resp.text, norm_url)
+        album = parse_album_html(fetch_resp.text, norm_url)
         if not album:
             self._mark_seen(norm_url, "rejected_non_cc")
             self._emit_progress(f"Skipped (non-CC): {norm_url}")
