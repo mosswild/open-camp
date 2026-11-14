@@ -1651,6 +1651,10 @@ class BandcampScraper:
         Preload opencamp.db from the public handeyeco/cc-bc GitHub dataset
         (licenses.json, tags.json, urls.json). Deduplicates by album_url so
         entries never collide with py_bandcamp or MusicBrainz.
+        
+        Args:
+            limit: Max albums to seed
+            priority_tags: Filter by genre/tag (e.g., ["folk"]) - optional
         """
         base = "https://raw.githubusercontent.com/handeyeco/cc-bc/main/public"
         self.current_focus = "seed:cc-bc"
@@ -1759,12 +1763,13 @@ class BandcampScraper:
         self._emit_progress(f"Seeded {inserted} new albums from handeyeco/cc-bc.")
         return inserted
 
-    def seed_from_musicbrainz(self, limit: int = 50) -> int:
+    def seed_from_musicbrainz(self, limit: Optional[int] = None, tags: Optional[List[str]] = None) -> int:
         """
         Query MusicBrainz WS/2 API for releases linked to Bandcamp URLs.
-        Filter by Bandcamp links only - license filtering happens later via target_licenses.
-        Fetch cover art from MusicBrainz if available, otherwise from Bandcamp.
-        Do NOT save records if Bandcamp fetch fails (no embed_id fallback).
+        
+        Args:
+            limit: Max albums to seed
+            tags: Filter by genre/tag (e.g., ["folk"]) - optional
         """
         self.current_focus = "seed:musicbrainz"
         self._emit_progress("Querying MusicBrainz for Bandcamp releases...")
@@ -1777,6 +1782,7 @@ class BandcampScraper:
         page_size = 25
         
         # Build MusicBrainz query params - add CC tag filter if target_licenses is specified
+        # Also add genre/tag filter if tags is specified
         mb_query_params = {
             "fmt": "json",
             "limit": page_size,
@@ -1802,20 +1808,31 @@ class BandcampScraper:
                 "CC-BY-NC-ND": "cc-by-nc-nd",
             }
             # Build tag query: tag:"cc0" OR tag:"cc-by" OR ...
-            tags = []
+            tags = tags or []  # Use passed tags or empty list
+            cc_tags = []
             for lic in self.target_licenses:
                 # Normalize license name: replace hyphens with spaces for mapping lookup
                 lic_normalized = lic.replace("-", " ")
                 tag = cc_tag_map.get(lic_normalized, lic_normalized.lower().replace("-", "-"))
-                tags.append(f'tag:"{tag}"')
-            if tags:
+                cc_tags.append(f'tag:"{tag}"')
+            if cc_tags:
                 # Add CC tag filter to reduce API calls
-                mb_query_params["query"] = " OR ".join(tags)
+                mb_query_params["query"] = " OR ".join(cc_tags)
                 self._emit_progress(f"Querying MusicBrainz with CC tags: {', '.join(self.target_licenses)}")
             else:
                 self._emit_progress("Querying MusicBrainz (no CC tag filter)")
         else:
             self._emit_progress("Querying MusicBrainz (no license filter)")
+        
+        # Add genre/tag filter if tags is specified
+        if tags:
+            # Build genre filter: tag:"folk" OR tag:"acoustic" etc.
+            genre_tags = " OR ".join([f'tag:"{t}"' for t in tags])
+            if mb_query_params.get("query"):
+                mb_query_params["query"] = f'{mb_query_params["query"]} AND ({genre_tags})'
+            else:
+                mb_query_params["query"] = genre_tags
+            self._emit_progress(f"Querying MusicBrainz with tags: {', '.join(tags)}")
         
         while inserted < limit and not self.should_stop():
             time.sleep(1.1)  # MusicBrainz enforces <= 1 req/sec
@@ -2066,31 +2083,40 @@ def main() -> int:
 
     args = parser.parse_args()
     cfg = load_scraper_config()
-
+    
+    # Parse tags from CLI or config
     priority_tags = (
         [t.strip() for t in args.tags.split(",") if t.strip()]
         if args.tags
         else cfg.get("priority_tags", [])
     )
+    
+    # Parse licenses from CLI or config
     target_licenses = (
         [l.strip() for l in args.licenses.split(",") if l.strip()]
         if args.licenses
         else cfg.get("target_licenses", ALL_CC_LICENSES)
     )
+    
     limit = args.limit if args.limit is not None else int(cfg.get("limit", 250))
     delay = args.delay if args.delay is not None else float(cfg.get("delay", 1.5))
-
+    
     scraper = BandcampScraper(
         delay=delay,
         target_licenses=target_licenses,
     )
-
+    
     try:
+        # Handle seed operations
         if args.seed_ccbc:
+            # cc-bc can use priority_tags for filtering
             seed_tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
-            scraper.seed_from_ccbc(limit=args.limit, priority_tags=seed_tags)
+            scraper.seed_from_ccbc(limit=limit, priority_tags=seed_tags)
+        
         if args.seed_musicbrainz:
-            scraper.seed_from_musicbrainz(limit=limit)
+            # MusicBrainz can use priority_tags for folk filtering
+            scraper.seed_from_musicbrainz(limit=limit, tags=priority_tags)
+        
         if not args.seed_ccbc and not args.seed_musicbrainz:
             if args.url:
                 scraper.current_focus = f"url:{args.url}"
