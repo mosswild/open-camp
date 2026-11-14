@@ -1299,13 +1299,15 @@ class BandcampScraper:
             "lo_action_url": "https://bandcamp.com",
         }
         try:
-            resp = self.session.post(
+            # Use stealth fetch for Bandcamp API
+            resp = self.fetch_with_stealth(
                 "https://bandcamp.com/api/discover/1/discover_web",
+                method="POST",
                 json=discover_payload,
                 headers={"Accept": "application/json"},
                 timeout=15,
             )
-            if resp.status_code == 200:
+            if resp and resp.status_code == 200:
                 data = resp.json()
                 for item in data.get("items") or []:
                     domain = item.get("band_url") or ""
@@ -1834,7 +1836,8 @@ class BandcampScraper:
                 mb_query_params["query"] = genre_tags
             self._emit_progress(f"Querying MusicBrainz with tags: {', '.join(tags)}")
         
-        while inserted < limit and not self.should_stop():
+        # Use a fixed page_size for pagination (ignore limit for MusicBrainz pagination)
+        while inserted < (limit or 50) and not self.should_stop():
             time.sleep(1.1)  # MusicBrainz enforces <= 1 req/sec
             resp = self.session.get(
                 "https://musicbrainz.org/ws/2/release",
