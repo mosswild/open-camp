@@ -1308,20 +1308,31 @@ class BandcampScraper:
                 timeout=15,
             )
             if resp and resp.status_code == 200:
-                data = resp.json()
-                for item in data.get("items") or []:
-                    domain = item.get("band_url") or ""
-                    url_hints = item.get("url_hints") or {}
-                    subdomain = url_hints.get("subdomain")
-                    custom_dom = url_hints.get("custom_domain")
-                    slug = url_hints.get("slug")
-                    item_type = url_hints.get("item_type", "a")
-                    path_type = "album" if item_type == "a" else "track"
-                    if slug and (custom_dom or subdomain):
-                        host = custom_dom if custom_dom else f"{subdomain}.bandcamp.com"
-                        add_url(f"https://{host}/{path_type}/{slug}")
-                    elif domain and slug:
-                        add_url(urljoin(domain, f"/{path_type}/{slug}"))
+                # Check if response is JSON or HTML
+                content_type = resp.headers.get('content-type', '')
+                if 'application/json' in content_type:
+                    try:
+                        data = resp.json()
+                        for item in data.get("items") or []:
+                            domain = item.get("band_url") or ""
+                            url_hints = item.get("url_hints") or {}
+                            subdomain = url_hints.get("subdomain")
+                            custom_dom = url_hints.get("custom_domain")
+                            slug = url_hints.get("slug")
+                            item_type = url_hints.get("item_type", "a")
+                            path_type = "album" if item_type == "a" else "track"
+                            if slug and (custom_dom or subdomain):
+                                host = custom_dom if custom_dom else f"{subdomain}.bandcamp.com"
+                                add_url(f"https://{host}/{path_type}/{slug}")
+                            elif domain and slug:
+                                add_url(urljoin(domain, f"/{path_type}/{slug}"))
+                    except Exception:
+                        pass
+                else:
+                    # Response is HTML (challenge page) - fall through to tag endpoint
+                    logger.debug("Bandcamp discover API returned HTML, using tag endpoint fallback")
+            else:
+                logger.debug(f"Bandcamp discover API error: {resp.status_code if resp else 'No response'}")
         except Exception as exc:
             logger.debug("discover_web API notice for %s: %s", tags, exc)
 
@@ -1330,7 +1341,7 @@ class BandcampScraper:
             for tag in tags:
                 tag_slug = re.sub(r"\s+", "-", tag.strip().lower())
                 tag_url = f"https://bandcamp.com/tag/{tag_slug}?tab=all_releases"
-                resp = self.fetch_with_backoff(tag_url)
+                resp = self.fetch_with_stealth(tag_url)
                 if not resp:
                     continue
                 soup = BeautifulSoup(resp.text, "html.parser")
@@ -1370,6 +1381,8 @@ class BandcampScraper:
                 if self.should_stop():
                     break
                 try:
+                    # Ensure py_bandcamp is using our stealth session
+                    pybc_set_session(self.session)
                     for item in BandCamp.search_tag(
                         tag, albums=True, tracks=False, artists=False, labels=False, max_pages=1
                     ):
