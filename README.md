@@ -437,6 +437,7 @@ Before deploying to production:
 - `curl_cffi` may not be installed by default; verify with `pip install curl_cffi`
 - Direct URL scraping (`--url https://...`) requires `curl_cffi` stealth session to bypass Fastly challenges
 - If scraping fails with "Skipped (non-CC)" for a known CC release, verify `PYBANDCAMP_TRANSPORT=curl_cffi` is set
+- Empty `target_licenses=[]` behaves like "no filter" (all licenses accepted) - use `ALL_CC_LICENSES` for explicit "all CC licenses" or specify individual licenses
 
 **Embed ID Fetching:**
 - Embed IDs are fetched from `data-tralbum` JSON and stored in the database
@@ -445,6 +446,10 @@ Before deploying to production:
 **Scheduling:**
 - Use cron/systemd to schedule daily scrapes (see Section 9)
 - The Docker container's built-in scheduler can be configured via the Studio `⚙ Scraper` modal
+
+**Artist Discography Scraping:**
+- Artist discography scraping (`--artist artistname`) may not work reliably
+- Use specific album URLs instead for more reliable results
 
 ---
 
