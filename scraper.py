@@ -860,23 +860,30 @@ class BandcampScraper:
                 logger.info(f"Using py_bandcamp stealth session with {transport}")
                 
                 # Patch requests.get/post to use curl_cffi (bypasses Fastly)
-                import requests
-                original_get = requests.get
-                original_post = requests.post
-                
-                def patched_get(*args, **kwargs):
-                    return curl_get(*args, **kwargs)
-                
-                def patched_post(*args, **kwargs):
-                    return curl_post(*args, **kwargs)
-                
-                requests.get = patched_get
-                requests.post = patched_post
-                logger.info("Patched requests.get/post to use curl_cffi")
+                try:
+                    import requests
+                    original_get = requests.get
+                    original_post = requests.post
+                    
+                    def patched_get(*args, **kwargs):
+                        return curl_get(*args, **kwargs)
+                    
+                    def patched_post(*args, **kwargs):
+                        return curl_post(*args, **kwargs)
+                    
+                    requests.get = patched_get
+                    requests.post = patched_post
+                    logger.info("Patched requests.get/post to use curl_cffi")
+                except ImportError:
+                    logger.warning("curl_cffi not installed; falling back to default session")
+                except Exception as e:
+                    logger.warning(f"Failed to set stealth session: {e}")
             except ImportError:
                 logger.warning("curl_cffi not installed; falling back to default session")
             except Exception as e:
                 logger.warning(f"Failed to set stealth session: {e}")
+        # Always ensure requests is available for fallback
+        import requests
         
         # Import and patch BandCamp to use stealth session
         try:
