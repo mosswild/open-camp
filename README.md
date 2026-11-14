@@ -312,6 +312,18 @@ Direct album/track URL scraping (`--url https://...`) requires the `curl_cffi` s
 2. Check logs for "Using py_bandcamp stealth session" message
 3. If missing, reinstall: `pip install curl_cffi`
 
+**License Detection Notes:**
+
+Bandcamp uses a "some rights reserved" dropdown that requires clicking to reveal the actual license. The scraper extracts the license from:
+- `meta itemprop="license"` in the HTML
+- `meta property="og:license"` Open Graph meta tag
+- The selected license URL from `data-tralbum` JSON
+
+Example: For `https://robbyt.bandcamp.com/album/loon-of-doom`:
+- The page shows "some rights reserved" (dropdown text)
+- The actual license is CC-BY-SA 4.0 (Attribution-ShareAlike 4.0 International)
+- The scraper correctly identifies this as CC-BY-SA because it reads the meta tags
+
 #### 2. CC0 License Detection Logic
 
 Bandcamp's native license dropdown doesn't include a CC0 option. Artists who want CC0 declare it in:
