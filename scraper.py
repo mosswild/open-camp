@@ -1761,12 +1761,13 @@ class BandcampScraper:
 
     def seed_from_musicbrainz(self, limit: int = 50) -> int:
         """
-        Query MusicBrainz WS/2 API strictly for releases linked to Bandcamp URLs
-        with Creative Commons / CC0 tags or licenses. Deduplicates by album_url
-        so entries never collide with cc-bc or py_bandcamp.
+        Query MusicBrainz WS/2 API for releases linked to Bandcamp URLs.
+        Filter by Bandcamp links only - license filtering happens later via target_licenses.
+        Fetch cover art from MusicBrainz if available, otherwise from Bandcamp.
+        Do NOT save records if Bandcamp fetch fails (no embed_id fallback).
         """
         self.current_focus = "seed:musicbrainz"
-        self._emit_progress("Querying MusicBrainz for Bandcamp Creative Commons releases...")
+        self._emit_progress("Querying MusicBrainz for Bandcamp releases...")
         mb_headers = {
             "User-Agent": "open-camp/0.1 (https://github.com/mosswild/open-camp)",
             "Accept": "application/json",
@@ -1774,13 +1775,14 @@ class BandcampScraper:
         inserted = 0
         offset = 0
         page_size = 25
-
+        
+        # Only filter by Bandcamp links - no automatic CC license filtering
+        # License filtering happens later via target_licenses parameter
         while inserted < limit and not self.should_stop():
             time.sleep(1.1)  # MusicBrainz enforces <= 1 req/sec
             resp = self.session.get(
                 "https://musicbrainz.org/ws/2/release",
                 params={
-                    "query": 'tag:"creative commons" OR tag:"cc0" OR tag:"cc-by" OR tag:"public domain"',
                     "fmt": "json",
                     "limit": page_size,
                     "offset": offset,
@@ -1795,72 +1797,91 @@ class BandcampScraper:
             if not releases:
                 break
             offset += len(releases)
-
+            
             for rel in releases:
                 if inserted >= limit or self.should_stop():
                     break
                 mbid = rel.get("id")
                 if not mbid:
                     continue
+                
+                # Fetch detailed release info including cover art
                 time.sleep(1.1)
                 detail_resp = self.session.get(
                     f"https://musicbrainz.org/ws/2/release/{mbid}",
-                    params={"inc": "url-rels+artist-credits+tags+recordings", "fmt": "json"},
+                    params={"inc": "url-rels+artist-credits+tags+recordings+cover-art", "fmt": "json"},
                     headers=mb_headers,
                     timeout=20,
                 )
                 if detail_resp.status_code != 200:
                     continue
                 detail = detail_resp.json()
-
+                
                 # Keep ONLY releases with a Bandcamp album/track URL
                 bc_urls = []
-                lic_url = ""
                 for r_obj in detail.get("relations") or []:
                     res = (r_obj.get("url") or {}).get("resource") or ""
                     if ".bandcamp.com/album/" in res or ".bandcamp.com/track/" in res:
                         bc_urls.append(res)
-                    elif "creativecommons.org/" in res:
-                        lic_url = res
-
+                
                 if not bc_urls:
+                    # Skip - not a Bandcamp release
                     continue
+                
                 album_url = normalize_bandcamp_url(bc_urls[0])
                 if not album_url or self.is_url_seen(album_url):
                     self.skipped_seen_count += 1
                     continue
-
+                
+                # Get cover art from MusicBrainz if available
+                cover_url = ""
+                cover_art = detail.get("cover-art") or {}
+                if cover_art.get("front") and cover_art["front"].get("image"):
+                    cover_url = cover_art["front"]["image"]
+                
                 mb_tags = [
                     (t.get("name") or "").strip().lower()
                     for t in (detail.get("tags") or [])
                     if t.get("name")
                 ]
-                lic_type, lic_ver, canonical_lic_url = (
-                    "CC BY",
-                    "4.0",
-                    "https://creativecommons.org/licenses/by/4.0/",
-                )
-                if "publicdomain/zero" in lic_url.lower() or any(
-                    t in ("cc0", "public domain") for t in mb_tags
-                ):
-                    lic_type, lic_ver, canonical_lic_url = (
-                        "CC0",
-                        "1.0",
-                        "https://creativecommons.org/publicdomain/zero/1.0/",
-                    )
-                elif lic_url:
+                
+                # Get license info from relations
+                lic_url = ""
+                lic_type, lic_ver, canonical_lic_url = "Unknown", "", ""
+                for r_obj in detail.get("relations") or []:
+                    res = (r_obj.get("url") or {}).get("resource") or ""
+                    if "creativecommons.org/" in res:
+                        lic_url = res
+                
+                # Parse license from URL if present
+                if lic_url:
                     m = re.search(
-                        r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\\d+\\.\\d+)",
+                        r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\d+\.\d+)",
                         lic_url.lower(),
                     )
                     if m and m.group(1) in CC_URL_MAP:
                         lic_type = CC_URL_MAP[m.group(1)]
                         lic_ver = m.group(2)
                         canonical_lic_url = f"https://creativecommons.org/licenses/{m.group(1)}/{lic_ver}/"
-
+                
+                # Check for CC0 tags
+                if any(t in ("cc0", "public domain") for t in mb_tags):
+                    lic_type, lic_ver, canonical_lic_url = "CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/"
+                
+                # Check MusicBrainz tags for CC license indicators
+                mb_cc_tags = ["creative commons", "cc", "cc-by", "public domain", "cc0"]
+                if any(tag in mb_tags for tag in mb_cc_tags) and not lic_url:
+                    # Default to CC BY if tags suggest CC but no license URL
+                    lic_type, lic_ver, canonical_lic_url = "CC BY", "4.0", "https://creativecommons.org/licenses/by/4.0/"
+                
+                # Filter by target_licenses if specified
                 if self.target_licenses and lic_type not in self.target_licenses:
                     continue
-
+                
+                # Skip if license is unknown or non-CC
+                if lic_type == "Unknown":
+                    continue
+                
                 artist_parts = [
                     ac.get("name") or (ac.get("artist") or {}).get("name", "")
                     for ac in (detail.get("artist-credit") or [])
@@ -1868,38 +1889,36 @@ class BandcampScraper:
                 artist = "".join(artist_parts).strip() or "Unknown Artist"
                 title = (detail.get("title") or "Untitled").strip()
                 release_date = parse_bandcamp_date(detail.get("date"))
+                
+                # Parse tracks from MusicBrainz
                 tracks: List[Dict[str, Any]] = []
                 for media in detail.get("media") or []:
                     for tr in media.get("tracks") or []:
                         dur_ms = tr.get("length") or 0
-                        tracks.append(
-                            {
-                                "title": (tr.get("title") or "").strip(),
-                                "track_url": album_url,
-                                "duration": round(float(dur_ms) / 1000.0, 1) if dur_ms else 0.0,
-                            }
-                        )
+                        tracks.append({
+                            "title": (tr.get("title") or "").strip(),
+                            "track_url": album_url,
+                            "duration": round(float(dur_ms) / 1000.0, 1) if dur_ms else 0.0,
+                        })
                 if not tracks:
                     tracks.append({"title": title, "track_url": album_url, "duration": 0.0})
-
-                # Fetch embed_id and cover_url from Bandcamp to enable playback
+                
+                # Fetch embed_id from Bandcamp (required for playback)
                 self._emit_progress(f"Fetching embed_id for {title}...")
-                fetch_resp = self.fetch_with_backoff(album_url)
+                fetch_resp = self.fetch_with_stealth(album_url)
                 if not fetch_resp:
-                    # Still save the record without embed_id (user can open on Bandcamp)
-                    self._save_album(album_record)
-                    inserted += 1
-                    self.saved_count += 1
-                    self._emit_progress(f"MusicBrainz saved [{lic_type}] {artist} — {title} (no embed_id)")
+                    # Do NOT save the record if Bandcamp fetch fails
+                    # This ensures we only save records with valid embed_id
+                    logger.warning(f"Skipping {title} - Bandcamp fetch failed (no embed_id)")
                     continue
                 
                 soup = BeautifulSoup(fetch_resp.text, "html.parser")
                 
-                # Extract cover image
-                cover_url = ""
-                art_img = soup.select_one("#tralbumArt img") or soup.find("meta", property="og:image")
-                if art_img:
-                    cover_url = art_img.get("src") or art_img.get("content") or ""
+                # Extract cover image from Bandcamp if not available from MusicBrainz
+                if not cover_url:
+                    art_img = soup.select_one("#tralbumArt img") or soup.find("meta", property="og:image")
+                    if art_img:
+                        cover_url = art_img.get("src") or art_img.get("content") or ""
                 
                 # Extract embed_id from data-tralbum JSON
                 tr_script = soup.find("script", attrs={"data-tralbum": True})
@@ -1917,7 +1936,12 @@ class BandcampScraper:
                         embed_id = ""
                 else:
                     embed_id = ""
-
+                
+                # Skip if no embed_id (required for playback)
+                if not embed_id:
+                    logger.warning(f"Skipping {title} - no embed_id found")
+                    continue
+                
                 album_record = {
                     "album_url": album_url,
                     "title": title,
@@ -1938,8 +1962,9 @@ class BandcampScraper:
                 inserted += 1
                 self.saved_count += 1
                 self._emit_progress(f"MusicBrainz saved [{lic_type}] {artist} — {title}")
-
+        
         return inserted
+
 
 
 def main() -> int:
