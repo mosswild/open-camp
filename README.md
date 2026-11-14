@@ -426,6 +426,26 @@ Before deploying to production:
 - [ ] Test with `--seed-musicbrainz` for external seeding
 - [ ] Confirm deduplication prevents duplicate scrapes
 
+#### 13. Lessons Learned & Development Notes
+
+**License Detection Improvements:**
+- The scraper now correctly handles Bandcamp's "some rights reserved" dropdown by reading from `meta itemprop="license"`, `meta property="og:license"`, and `data-tralbum` JSON attributes
+- CC-BY-SA licenses are detected by checking `copyrightNotice` field for "attribution" and "share alike" patterns
+- CC0 detection uses fallback logic checking tags, description text, JSON-LD `copyrightNotice`, and publisher description
+
+**Known Issues & Workarounds:**
+- `curl_cffi` may not be installed by default; verify with `pip install curl_cffi`
+- Direct URL scraping (`--url https://...`) requires `curl_cffi` stealth session to bypass Fastly challenges
+- If scraping fails with "Skipped (non-CC)" for a known CC release, verify `PYBANDCAMP_TRANSPORT=curl_cffi` is set
+
+**Embed ID Fetching:**
+- Embed IDs are fetched from `data-tralbum` JSON and stored in the database
+- If fetch fails, the release is still saved without embed_id and users can open it directly on Bandcamp
+
+**Scheduling:**
+- Use cron/systemd to schedule daily scrapes (see Section 9)
+- The Docker container's built-in scheduler can be configured via the Studio `⚙ Scraper` modal
+
 ---
 
 ## 8. License
