@@ -1693,7 +1693,7 @@ class BandcampScraper:
                     )
                 elif lic_url:
                     m = re.search(
-                        r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\d+\.\d+)",
+                        r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\\d+\\.\\d+)",
                         lic_url.lower(),
                     )
                     if m and m.group(1) in CC_URL_MAP:
@@ -1725,12 +1725,48 @@ class BandcampScraper:
                 if not tracks:
                     tracks.append({"title": title, "track_url": album_url, "duration": 0.0})
 
+                # Fetch embed_id and cover_url from Bandcamp to enable playback
+                self._emit_progress(f"Fetching embed_id for {title}...")
+                fetch_resp = self.fetch_with_backoff(album_url)
+                if not fetch_resp:
+                    # Still save the record without embed_id (user can open on Bandcamp)
+                    self._save_album(album_record)
+                    inserted += 1
+                    self.saved_count += 1
+                    self._emit_progress(f"MusicBrainz saved [{lic_type}] {artist} — {title} (no embed_id)")
+                    continue
+                
+                soup = BeautifulSoup(fetch_resp.text, "html.parser")
+                
+                # Extract cover image
+                cover_url = ""
+                art_img = soup.select_one("#tralbumArt img") or soup.find("meta", property="og:image")
+                if art_img:
+                    cover_url = art_img.get("src") or art_img.get("content") or ""
+                
+                # Extract embed_id from data-tralbum JSON
+                tr_script = soup.find("script", attrs={"data-tralbum": True})
+                if tr_script and tr_script.get("data-tralbum"):
+                    try:
+                        tralbum = json.loads(tr_script["data-tralbum"])
+                        current = tralbum.get("current") or {}
+                        if tralbum.get("id"):
+                            embed_id = str(tralbum["id"])
+                        elif current.get("id"):
+                            embed_id = str(current["id"])
+                        else:
+                            embed_id = ""
+                    except Exception:
+                        embed_id = ""
+                else:
+                    embed_id = ""
+
                 album_record = {
                     "album_url": album_url,
                     "title": title,
                     "artist": artist,
-                    "embed_id": "",
-                    "cover_url": "",
+                    "embed_id": embed_id,
+                    "cover_url": cover_url,
                     "tags": mb_tags,
                     "minimum_price": 0.0,
                     "release_date": release_date,
