@@ -294,38 +294,123 @@ Tags: alternative, beats, experimental, folk, rap, rock, pittsburgh
 Tracks: 1
 ```
 
-### Seed Modes
+### Key Development Notes & Known Issues
 
-* **`--seed-ccbc`**: Preload from the public `handeyeco/cc-bc` GitHub dataset (licenses.json, tags.json, urls.json).
-* **`--seed-musicbrainz`**: Query MusicBrainz WS/2 API for Bandcamp-linked CC/CC0 releases.
+#### 1. Direct URL Scraping Requires `curl_cffi`
 
-### CLI Usage
+Direct album/track URL scraping (`--url https://...`) requires the `curl_cffi` stealth session to bypass Bandcamp's Fastly challenges. The scraper automatically:
+
+- Sets up a `curl_cffi` session with appropriate headers in `__init__`
+- Patches `requests.get/post` to use `curl_cffi` functions
+- Logs "Using py_bandcamp stealth session with curl_cffi" when initialized
+
+**If scraping fails with "Skipped (non-CC)" for a known CC release:**
+
+1. Verify `PYBANDCAMP_TRANSPORT=curl_cffi` is set in your environment
+2. Check logs for "Using py_bandcamp stealth session" message
+3. If missing, reinstall: `pip install curl_cffi`
+
+#### 2. CC0 License Detection Logic
+
+Bandcamp's native license dropdown doesn't include a CC0 option. Artists who want CC0 declare it in:
+- Tags (e.g., "CC0", "public domain", "no copyright")
+- Description text (e.g., "I'm dedicating this to Creative Commons via CC0")
+- JSON-LD `copyrightNotice` field
+- `publisher.description` field
+
+The scraper detects CC0 by checking:
+1. Tags and description for CC0 markers
+2. JSON-LD `copyrightNotice` with "attribution" value
+3. Publisher description for CC0 declarations
+4. License URL pointing to publicdomain/zero
+
+**Fallback:** If footer says "All Rights Reserved" but tags/description say "CC0", the scraper classifies as CC0.
+
+#### 3. Embed ID Fetching
+
+The scraper fetches `embed_id` and `cover_url` from Bandcamp pages to enable playback in the app. These are extracted from:
+- `data-tralbum` JSON (`tralbum["id"]` or `tralbum["current"]["id"]`)
+- Cover from `#tralbumArt img` or `og:image` meta
+
+If fetch fails (network issues), the release is still saved without embed_id, and users can open it directly on Bandcamp.
+
+#### 4. License Type Mapping
+
+Bandcamp uses numeric license types in `data-tralbum.current.license_type`:
+- 1 = CC BY-NC-ND
+- 2 = CC BY-NC-SA
+- 3 = CC BY-ND
+- 4 = CC BY-SA
+- 5 = CC BY-NC
+- 6 = CC BY (but page may say CC0 - check description)
+- 7 = CC0 (public domain)
+
+When numeric value is 6 but description says "CC0", the scraper correctly classifies as CC0.
+
+#### 5. Deduplication Strategy
+
+The scraper maintains a `seen_urls` table in SQLite with `album_url` as `PRIMARY KEY`. This prevents:
+- Re-fetching already-scraped releases
+- Duplicate entries across scrape runs
+- Corrupted data from interrupted runs
+
+**Important:** Clear the database if you want to re-scrape an album/track:
+```bash
+sqlite3 data/opencamp.db "DELETE FROM seen_urls WHERE album_url = 'https://...'"
+```
+
+#### 6. Seed Sources
+
+- **`--seed-ccbc`**: Loads from `handeyeco/cc-bc` GitHub dataset (no Bandcamp queries)
+- **`--seed-musicbrainz`**: Queries MusicBrainz WS/2 API for releases with Bandcamp URLs and CC tags
+- **`--tags`**: Uses Bandcamp's Discover/Tag endpoints (may hit Fastly; requires stealth mode)
+- **`--artist`**: Scrapes artist's `/music` discography (album/track pages, not search endpoint)
+
+#### 7. Rate Limiting & Backoff
+
+The scraper uses a `delay` parameter (default 1.5s) between requests. On HTTP 429/403, it logs warnings and stops after 4 consecutive blocks.
+
+#### 8. GitHub Auto-Push
+
+When `GITHUB_TOKEN` and `GITHUB_REPO` are configured, the scraper automatically commits `data/catalog.json` to GitHub after scraping. The token must have "Contents: Read and write" permissions on the repository.
+
+#### 9. Scheduling with Cron
+
+To schedule daily scrapes:
 
 ```bash
-# Tag-based scraping
-python scraper.py --tags "ambient,folk" --limit 50 --delay 1.5
-
-# Artist discography scraping
-python scraper.py --artist https://holiznacc0.bandcamp.com --limit 50
-
-# Single album/track lookup
-python scraper.py --url https://jamesblanco.bandcamp.com/album/the-galaxy-of-creation
-
-# Bandcamp playlist import
-python scraper.py --bandcamp-playlist https://bandcamp.com/user/playlist/slug
-
-# Seed from cc-bc dataset
-python scraper.py --seed-ccbc --limit 100
-
-# Seed from MusicBrainz
-python scraper.py --seed-musicbrainz --limit 50
-
-# Push to GitHub after scraping
-python scraper.py --tags "ambient" --push
-
-# Combined command with multiple options
-python scraper.py --tags "ambient,folk" --seed-ccbc --limit 100 --push
+# Add to crontab (runs daily at 3am UTC)
+0 3 * * * cd /path/to/open-camp && export PYBANDCAMP_TRANSPORT=curl_cffi && python scraper.py --tags "ambient,folk" --limit 100 --push
 ```
+
+Or use the Docker container's built-in scheduler via the Studio `⚙ Scraper` modal.
+
+#### 10. Environment Variables
+
+```bash
+export PYBANDCAMP_TRANSPORT=curl_cffi           # Required for stealth mode
+export GITHUB_REPO=mosswild/open-camp           # GitHub repository
+export GITHUB_TOKEN=your_github_token           # Fine-grained PAT with Contents access
+export BANDCAMP_IDENTITY=your_bandcamp_cookie   # Optional: for pushing to Wishlist
+```
+
+#### 11. Database Schema
+
+The `opencamp.db` SQLite database has:
+- `seen_urls` table: `album_url` (PRIMARY KEY), `seen_at`, `reason`
+- `albums` table: Stores scraped album metadata
+- `tracks` table: Stores individual track data
+
+#### 12. Testing Checklist
+
+Before deploying to production:
+- [ ] Verify `PYBANDCAMP_TRANSPORT=curl_cffi` is set
+- [ ] Test with `--url https://holiznacc0.bandcamp.com/track/city-in-the-rearview`
+- [ ] Confirm `embed_id` is present in results
+- [ ] Check license detection for CC0 releases
+- [ ] Verify GitHub push works (if configured)
+- [ ] Test with `--seed-musicbrainz` for external seeding
+- [ ] Confirm deduplication prevents duplicate scrapes
 
 ---
 
