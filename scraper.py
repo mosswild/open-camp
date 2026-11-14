@@ -1776,17 +1776,44 @@ class BandcampScraper:
         offset = 0
         page_size = 25
         
-        # Only filter by Bandcamp links - no automatic CC license filtering
-        # License filtering happens later via target_licenses parameter
+        # Build MusicBrainz query params - add CC tag filter if target_licenses is specified
+        mb_query_params = {
+            "fmt": "json",
+            "limit": page_size,
+            "offset": offset,
+        }
+        
+        # Dynamically add CC license tag filter if target_licenses is set
+        # This reduces the number of releases we need to fetch details for
+        if self.target_licenses:
+            # Map target licenses to MusicBrainz tag names
+            cc_tag_map = {
+                "CC0": "cc0",
+                "CC BY": "cc-by",
+                "CC BY-SA": "cc-by-sa",
+                "CC BY-NC": "cc-by-nc",
+                "CC BY-NC-SA": "cc-by-nc-sa",
+                "CC BY-NC-ND": "cc-by-nc-nd",
+            }
+            # Build tag query: tag:"cc0" OR tag:"cc-by" OR ...
+            tags = []
+            for lic in self.target_licenses:
+                tag = cc_tag_map.get(lic, lic.lower().replace(" ", "-"))
+                tags.append(f'tag:"{tag}"')
+            if tags:
+                # Add CC tag filter to reduce API calls
+                mb_query_params["query"] = " OR ".join(tags)
+                self._emit_progress(f"Querying MusicBrainz with CC tags: {', '.join(self.target_licenses)}")
+            else:
+                self._emit_progress("Querying MusicBrainz (no CC tag filter)")
+        else:
+            self._emit_progress("Querying MusicBrainz (no license filter)")
+        
         while inserted < limit and not self.should_stop():
             time.sleep(1.1)  # MusicBrainz enforces <= 1 req/sec
             resp = self.session.get(
                 "https://musicbrainz.org/ws/2/release",
-                params={
-                    "fmt": "json",
-                    "limit": page_size,
-                    "offset": offset,
-                },
+                params=mb_query_params,
                 headers=mb_headers,
                 timeout=20,
             )
