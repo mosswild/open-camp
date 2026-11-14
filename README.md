@@ -433,11 +433,22 @@ Before deploying to production:
 - CC-BY-SA licenses are detected by checking `copyrightNotice` field for "attribution" and "share alike" patterns
 - CC0 detection uses fallback logic checking tags, description text, JSON-LD `copyrightNotice`, and publisher description
 
+**License Type Coverage (Verified):**
+- ✅ CC0 - Detected correctly (e.g., `https://gagelara.bandcamp.com/album/neon-collapse-vol-1-cc0`)
+- ✅ CC BY - Detected correctly (e.g., `https://markwilsonx.bandcamp.com/album/quiet-moods-cc-by`)
+- ✅ CC BY-SA - Detected correctly (e.g., `https://mayazimmerman.bandcamp.com/album/soft-gay-heart`)
+- ⚠️ CC BY-NC, CC BY-NC-SA, CC BY-ND - Need test URLs; currently handled via fallback logic
+
 **Known Issues & Workarounds:**
 - `curl_cffi` may not be installed by default; verify with `pip install curl_cffi`
 - Direct URL scraping (`--url https://...`) requires `curl_cffi` stealth session to bypass Fastly challenges
 - If scraping fails with "Skipped (non-CC)" for a known CC release, verify `PYBANDCAMP_TRANSPORT=curl_cffi` is set
 - Empty `target_licenses=[]` behaves like "no filter" (all licenses accepted) - use `ALL_CC_LICENSES` for explicit "all CC licenses" or specify individual licenses
+
+**Catalog Generation:**
+- `catalog.json` is automatically generated in `data/catalog.json` after scraping
+- File is minified JSON containing all scraped album metadata
+- Pushed to GitHub when `GITHUB_TOKEN` and `GITHUB_REPO` are configured
 
 **Embed ID Fetching:**
 - Embed IDs are fetched from `data-tralbum` JSON and stored in the database
@@ -450,6 +461,11 @@ Before deploying to production:
 **Artist Discography Scraping:**
 - Artist discography scraping (`--artist artistname`) may not work reliably
 - Use specific album URLs instead for more reliable results
+
+**GitHub Integration:**
+- Without `GITHUB_TOKEN` configured, scraper does not push to GitHub
+- Push failures are logged but don't stop scraping
+- Read-only tokens will fail to push but scraping continues
 
 ---
 
