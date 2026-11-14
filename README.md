@@ -408,7 +408,21 @@ export GITHUB_TOKEN=your_github_token           # Fine-grained PAT with Contents
 export BANDCAMP_IDENTITY=your_bandcamp_cookie   # Optional: for pushing to Wishlist
 ```
 
-#### 11. Database Schema
+#### 11. License Filtering
+
+To filter by specific Creative Commons licenses:
+
+```bash
+# Use comma-separated license names (accepts both "CC BY" and "CC-BY" formats)
+python scraper.py --licenses "CC BY,CC BY-SA,CC BY-NC" --push
+
+# Or programmatically:
+scraper = BandcampScraper(target_licenses=["CC BY", "CC BY-SA"])
+```
+
+Valid license names: CC0, CC BY, CC BY-SA, CC BY-NC, CC BY-NC-SA, CC BY-NC-ND
+
+#### 12. Database Schema
 
 The `opencamp.db` SQLite database has:
 - `seen_urls` table: `album_url` (PRIMARY KEY), `seen_at`, `reason`

@@ -1787,18 +1787,26 @@ class BandcampScraper:
         # This reduces the number of releases we need to fetch details for
         if self.target_licenses:
             # Map target licenses to MusicBrainz tag names
+            # Accepts both "CC BY" (with space) and "CC-BY" (with dash) formats
             cc_tag_map = {
                 "CC0": "cc0",
+                "CC-BY": "cc-by",
                 "CC BY": "cc-by",
                 "CC BY-SA": "cc-by-sa",
+                "CC-BY-SA": "cc-by-sa",
                 "CC BY-NC": "cc-by-nc",
+                "CC-BY-NC": "cc-by-nc",
                 "CC BY-NC-SA": "cc-by-nc-sa",
+                "CC-BY-NC-SA": "cc-by-nc-sa",
                 "CC BY-NC-ND": "cc-by-nc-nd",
+                "CC-BY-NC-ND": "cc-by-nc-nd",
             }
             # Build tag query: tag:"cc0" OR tag:"cc-by" OR ...
             tags = []
             for lic in self.target_licenses:
-                tag = cc_tag_map.get(lic, lic.lower().replace(" ", "-"))
+                # Normalize license name: replace hyphens with spaces for mapping lookup
+                lic_normalized = lic.replace("-", " ")
+                tag = cc_tag_map.get(lic_normalized, lic_normalized.lower().replace("-", "-"))
                 tags.append(f'tag:"{tag}"')
             if tags:
                 # Add CC tag filter to reduce API calls
