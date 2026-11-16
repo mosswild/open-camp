@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#141615">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>open-camp — Creative Commons Music Discovery</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%23141615'/%3E%3Ccircle cx='96' cy='96' r='58' fill='none' stroke='%234E8A63' stroke-width='14'/%3E%3Cpolygon points='82,66 132,96 82,126' fill='%23D99B38'/%3E%3C/svg%3E">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">▶</span>
+        <div>
+          <h1>open-camp</h1>
+          <p class="brand-sub">CC Music Discovery &amp; YouTube TASL Attribution</p>
+        </div>
+        <span id="modeBadge" class="mode-badge" hidden>Studio</span>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="openPlaylistsBtn" class="btn btn-primary">
+          ★ Playlists <span id="stashCountBadge" class="pill-count">0</span>
+        </button>
+        <button type="button" id="openScraperBtn" class="btn btn-secondary" hidden>
+          ⚙ Scraper
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <!-- Search + Mobile Filter Toggle -->
+    <section class="search-bar-row" aria-label="Search and filter controls">
+      <div class="search-input-wrap">
+        <label for="searchInput" class="visually-hidden">Search albums, artists, tracks, or tags</label>
+        <input
+          type="search"
+          id="searchInput"
+          placeholder="Search title, artist, track, or tag… (Shortcuts: J/K step, S stash, C copy)"
+          autocomplete="off"
+        >
+      </div>
+      <button
+        type="button"
+        id="mobileFilterToggle"
+        class="btn btn-secondary mobile-only"
+        aria-expanded="false"
+        aria-controls="filterDeck"
+      >
+        Filters <span id="activeFilterCount">(0)</span>
+      </button>
+    </section>
+
+    <!-- Filter Deck (Always visible on desktop, collapsible drawer on <640px) -->
+    <section id="filterDeck" class="filter-deck" aria-label="Catalog filters">
+      <div class="filter-row">
+        <div class="filter-group">
+          <span class="filter-label">License Preset</span>
+          <div class="preset-pills" role="group" aria-label="License presets">
+            <button type="button" class="chip preset-btn active" data-preset="vlog">Non-Monetized Vlog Safe</button>
+            <button type="button" class="chip preset-btn" data-preset="monetize">Monetization Safe</button>
+            <button type="button" class="chip preset-btn" data-preset="all">All Creative Commons</button>
+          </div>
+        </div>
+
+        <div class="filter-group">
+          <label for="sortSelect" class="filter-label">Sort</label>
+          <select id="sortSelect" class="select-control">
+            <option value="recent">Recently Discovered</option>
+            <option value="newest">Newest Release Date</option>
+            <option value="permissive">Most Permissive License</option>
+            <option value="shuffle">Shuffle</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <span class="filter-label">Track Duration</span>
+          <div class="preset-pills" role="group" aria-label="Duration filter">
+            <button type="button" class="chip duration-btn active" data-duration="any">Any</button>
+            <button type="button" class="chip duration-btn" data-duration="short">&lt; 2m</button>
+            <button type="button" class="chip duration-btn" data-duration="medium">2–5m</button>
+            <button type="button" class="chip duration-btn" data-duration="long">5m+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <div class="filter-group filter-licenses">
+          <span class="filter-label">Licenses (OR)</span>
+          <div id="licenseCheckboxes" class="checkbox-row">
+            <label class="cb-label"><input type="checkbox" id="lic-cc0" name="license" value="CC0"><span>CC0</span></label>
+            <label class="cb-label"><input type="checkbox" id="lic-ccby" name="license" value="CC BY"><span>CC BY</span></label>
+            <label class="cb-label"><input type="checkbox" id="lic-ccbync" name="license" value="CC BY-NC"><span>CC BY-NC</span></label>
+            <label class="cb-label"><input type="checkbox" id="lic-ccbysa" name="license" value="CC BY-SA"><span>CC BY-SA</span></label>
+            <label class="cb-label"><input type="checkbox" id="lic-ccbynd" name="license" value="CC BY-ND"><span>CC BY-ND</span></label>
+            <label class="cb-label"><input type="checkbox" id="lic-ccbyncsa" name="license" value="CC BY-NC-SA"><span>CC BY-NC-SA</span></label>
+            <label class="cb-label"><input type="checkbox" id="lic-ccbyncnd" name="license" value="CC BY-NC-ND"><span>CC BY-NC-ND</span></label>
+          </div>
+        </div>
+
+        <div class="filter-group filter-toggles">
+          <span class="filter-label">Quick Toggles</span>
+          <div class="checkbox-row">
+            <label class="cb-label"><input type="checkbox" id="playableOnlyToggle" checked><span>Playable Embed Only</span></label>
+            <label class="cb-label"><input type="checkbox" id="nypOnlyToggle"><span>$0 / Name Your Price</span></label>
+            <label class="cb-label"><input type="checkbox" id="stashedOnlyToggle"><span>★ Stashed Only</span></label>
+            <label class="cb-label"><input type="checkbox" id="showHiddenToggle"><span>Show Hidden</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-row filter-tags-row">
+        <div class="filter-group full-width">
+          <div class="tag-header">
+            <span class="filter-label">Tags <small class="muted">(Click to include, Alt+Click or − to exclude)</small></span>
+            <div class="tag-mode-wrap">
+              <button type="button" id="tagModeToggle" class="btn btn-xs btn-secondary" title="Toggle tag matching mode">Match: AND</button>
+              <button type="button" id="clearFiltersBtn" class="btn btn-xs btn-ghost">Reset All</button>
+            </div>
+          </div>
+          <div id="activeTagsBar" class="active-tags-bar" hidden></div>
+          <div id="popularTagsBar" class="popular-tags-bar"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Results Status -->
+    <div class="results-meta">
+      <p id="resultsSummary" class="muted">Loading catalog…</p>
+    </div>
+
+    <!-- Album Grid -->
+    <section id="catalogGrid" class="catalog-grid" aria-label="Release catalog"></section>
+
+    <div id="loadMoreWrap" class="load-more-wrap" hidden>
+      <button type="button" id="loadMoreBtn" class="btn btn-secondary">Load More Releases</button>
+    </div>
+  </main>
+
+  <!-- Persistent Floating Bottom Player -->
+  <aside id="bottomPlayer" class="bottom-player" aria-label="Audio preview player" hidden>
+    <div class="player-inner">
+      <div class="player-meta">
+        <img id="playerCover" class="player-cover" src="" alt="" hidden>
+        <div class="player-text">
+          <div class="player-title-row">
+            <strong id="playerTitle">Track / Album</strong>
+            <span id="playerLicense" class="license-badge">CC BY</span>
+          </div>
+          <span id="playerArtist" class="muted">Artist</span>
+        </div>
+      </div>
+      <div id="playerEmbedWrap" class="player-embed-wrap"></div>
+      <div class="player-actions">
+        <button type="button" id="playerStashBtn" class="btn btn-sm btn-primary">★ Stash</button>
+        <a id="playerBandcampLink" class="btn btn-sm btn-secondary" href="#" target="_blank" rel="noopener noreferrer">↗ Bandcamp</a>
+        <button type="button" id="playerCloseBtn" class="btn btn-sm btn-ghost" aria-label="Close player">✕</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Stash Assignment Dialog -->
+  <dialog id="stashDialog" class="oc-dialog oc-dialog-sm" closedby="any" aria-labelledby="stashDialogTitle">
+    <div class="dialog-header">
+      <h2 id="stashDialogTitle">Stash &amp; Assign to Playlists</h2>
+      <button type="button" class="btn btn-sm btn-ghost dialog-close" data-close-dialog="stashDialog" aria-label="Close">✕</button>
+    </div>
+    <div class="dialog-body">
+      <p id="stashItemSummary" class="stash-item-summary"></p>
+      <div class="field-block">
+        <span class="field-label">Active Playlists</span>
+        <div id="stashPlaylistChecks" class="stash-playlist-checks"></div>
+      </div>
+      <div class="inline-create-row">
+        <label for="newPlaylistInlineInput" class="visually-hidden">New playlist name</label>
+        <input type="text" id="newPlaylistInlineInput" placeholder="New project playlist name…">
+        <button type="button" id="createPlaylistInlineBtn" class="btn btn-sm btn-secondary">+ Create</button>
+      </div>
+      <div class="field-block">
+        <label for="stashNoteInput" class="field-label">Vibe / Timestamp Note</label>
+        <textarea id="stashNoteInput" rows="2" placeholder="e.g., beat drops at 0:45 — great for driving montage"></textarea>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" id="stashSaveBtn" class="btn btn-primary">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Playlists & Attribution Manager Dialog -->
+  <dialog id="playlistsDialog" class="oc-dialog oc-dialog-lg" closedby="any" aria-labelledby="playlistsDialogTitle">
+    <div class="dialog-header">
+      <h2 id="playlistsDialogTitle">Playlists &amp; YouTube TASL Credits</h2>
+      <button type="button" class="btn btn-sm btn-ghost dialog-close" data-close-dialog="playlistsDialog" aria-label="Close">✕</button>
+    </div>
+    <div class="dialog-body playlists-layout">
+      <aside class="playlists-sidebar">
+        <div class="playlist-filter-tabs">
+          <button type="button" class="chip pl-tab active" data-pl-filter="active">Active</button>
+          <button type="button" class="chip pl-tab" data-pl-filter="archived">Archived</button>
+        </div>
+        <div class="inline-create-row">
+          <label for="newPlaylistInput" class="visually-hidden">New playlist name</label>
+          <input type="text" id="newPlaylistInput" placeholder="New playlist…">
+          <button type="button" id="createPlaylistBtn" class="btn btn-sm btn-primary">+</button>
+        </div>
+        <ul id="playlistsList" class="playlists-list"></ul>
+
+        <div class="sync-tools-box">
+          <h3>Backup &amp; LAN Sync</h3>
+          <div class="sync-btn-row">
+            <button type="button" id="exportPlaylistsBtn" class="btn btn-xs btn-secondary">↓ Export JSON</button>
+            <label class="btn btn-xs btn-secondary file-btn">
+              ↑ Import JSON
+              <input type="file" id="importPlaylistsInput" accept=".json,application/json" hidden>
+            </label>
+          </div>
+          <label for="homeServerUrlInput" class="field-label">Home Server URL (optional LAN sync)</label>
+          <div class="inline-create-row">
+            <input type="url" id="homeServerUrlInput" placeholder="http://192.168.1.x:8080">
+            <button type="button" id="saveServerUrlBtn" class="btn btn-xs btn-secondary">Save</button>
+          </div>
+          <button type="button" id="syncHomeServerBtn" class="btn btn-sm btn-primary full-width" hidden>
+            ⇄ Sync with Home Server
+          </button>
+          <p id="lastSyncedLabel" class="muted small-text" hidden></p>
+        </div>
+      </aside>
+
+      <section class="playlist-detail" aria-label="Selected playlist items">
+        <div id="playlistDetailHeader" class="playlist-detail-header"></div>
+        <div id="playlistItemsContainer" class="playlist-items-container"></div>
+        <div id="playlistCreditsBox" class="playlist-credits-box" hidden>
+          <div class="credits-header">
+            <h3>YouTube TASL Credits Preview</h3>
+            <button type="button" id="copyAllCreditsBtn" class="btn btn-sm btn-primary">Copy All Credits for YouTube</button>
+          </div>
+          <pre id="creditsPreviewText" class="credits-preview"></pre>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
+

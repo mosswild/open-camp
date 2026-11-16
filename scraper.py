@@ -21,6 +21,23 @@ import requests
 from bs4 import BeautifulSoup
 from py_bandcamp import BandCamp, BandcampAlbum, set_session as pybc_set_session
 
+# Patch requests module to use curl_cffi before importing py_bandcamp
+try:
+    from curl_cffi import requests as curl_requests
+    import sys
+    # Replace requests module in sys.modules
+    sys.modules['requests'] = curl_requests
+except ImportError:
+    pass  # Use default requests
+
+# Set py_bandcamp to use curl_cffi session BEFORE importing BandCamp
+try:
+    from curl_cffi import requests as curl_requests
+    from py_bandcamp.session import set_session
+    set_session(curl_requests)
+except ImportError:
+    pass  # Use default requests session
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -502,7 +519,7 @@ def detect_license(
             return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
 
         m = re.search(
-            r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\\\d+\\.\\\d+)",
+            r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\d+\.\d+)",
             u_lower,
         )
         if m:
@@ -846,6 +863,16 @@ def parse_album_html(html_text: str, page_url: str) -> Optional[Dict[str, Any]]:
 class BandcampScraper:
     """Stateful scraper with polite rate-limiting, SQLite deduplication, and stop hooks."""
 
+    @staticmethod
+    def _normalize_license_name(lic: str) -> str:
+        """Normalize license variants (e.g. 'cc-by', 'CC-BY-SA', 'cc0') to canonical format."""
+        s = lic.strip().upper()
+        if s == "CC 0":
+            return "CC0"
+        if s.startswith("CC-"):
+            return "CC " + s[3:]
+        return s
+
     def __init__(
         self,
         db_path: Optional[str] = None,
@@ -856,7 +883,10 @@ class BandcampScraper:
     ):
         self.db_path = init_db(db_path)
         self.delay = max(0.2, float(delay))
-        self.target_licenses: Set[str] = set(target_licenses or ALL_CC_LICENSES)
+        raw_licenses = target_licenses or ALL_CC_LICENSES
+        self.target_licenses: Set[str] = {
+            self._normalize_license_name(lic) for lic in raw_licenses if lic and lic.strip()
+        }
         self.stop_check = stop_check
         self.progress_cb = progress_cb
         
@@ -1171,9 +1201,13 @@ class BandcampScraper:
             return None
 
     def process_release_url(
-        self, url: str, force: bool = False
+        self,
+        url: str,
+        force: bool = False,
+        tag_filter: Optional[Set[str]] = None,
+        extra_tags: Optional[Set[str]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Evaluate a single Bandcamp album/track URL, saving to SQLite if it matches target CC licenses."""
+        """Evaluate a single Bandcamp album/track URL, saving to SQLite if it matches target CC licenses (and optional tag_filter)."""
         norm_url = normalize_bandcamp_url(url)
         if not norm_url or ("/album/" not in norm_url and "/track/" not in norm_url):
             return None
@@ -1205,6 +1239,16 @@ class BandcampScraper:
                 f"Skipped ({album['license_type']} not in target filter): {album['artist']} - {album['title']}"
             )
             return None
+
+        if tag_filter:
+            album_tags = {t.lower() for t in (album.get("tags") or [])}
+            combined_tags = album_tags | (extra_tags or set())
+            if not (combined_tags & tag_filter):
+                self._mark_seen(norm_url, "filtered_tags")
+                self._emit_progress(
+                    f"Skipped (tags don't match filter): {album['artist']} - {album['title']}"
+                )
+                return None
 
         self._save_album(album)
         self.saved_count += 1
@@ -1778,259 +1822,223 @@ class BandcampScraper:
         self._emit_progress(f"Seeded {inserted} new albums from handeyeco/cc-bc.")
         return inserted
 
-    def seed_from_musicbrainz(self, limit: Optional[int] = None, tags: Optional[List[str]] = None) -> int:
+    @staticmethod
+    def _resolve_musicbrainz_api_key(api_key: Optional[str] = None) -> Optional[str]:
+        """Resolve MusicBrainz API key from explicit arg, env var, or MUSICBRAINZ_API_KEY file."""
+        if api_key and api_key.strip():
+            return api_key.strip()
+        env_key = os.environ.get("MUSICBRAINZ_API_KEY", "").strip()
+        if env_key:
+            return env_key
+        key_file = os.path.join(ROOT_DIR, "MUSICBRAINZ_API_KEY")
+        if os.path.isfile(key_file):
+            try:
+                with open(key_file, "r", encoding="utf-8") as f:
+                    file_key = f.read().strip()
+                if file_key:
+                    return file_key
+            except OSError as exc:
+                logger.warning("Could not read MUSICBRAINZ_API_KEY file: %s", exc)
+        return None
+
+    def _mb_get(
+        self,
+        url: str,
+        params: Dict[str, Any],
+        headers: Dict[str, str],
+        max_retries: int = 3,
+    ) -> Optional[requests.Response]:
+        """GET a MusicBrainz WS/2 endpoint with 1 req/sec pacing and 503 retry backoff."""
+        for attempt in range(max_retries + 1):
+            if self.should_stop():
+                return None
+            time.sleep(1.1)
+            try:
+                resp = self.session.get(url, params=params, headers=headers, timeout=20)
+            except Exception as exc:
+                logger.warning("MusicBrainz request failed (%s): %s", url, exc)
+                if attempt < max_retries:
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                return None
+            if resp.status_code == 503 and attempt < max_retries:
+                retry_after = resp.headers.get("Retry-After")
+                wait_s = max(float(retry_after), 2.0) if retry_after and retry_after.isdigit() else 2.0 * (attempt + 1)
+                logger.warning("MusicBrainz 503 on %s; retrying in %.1fs...", url, wait_s)
+                time.sleep(wait_s)
+                continue
+            return resp
+        return None
+
+    def seed_from_musicbrainz(
+        self,
+        limit: Optional[int] = None,
+        tags: Optional[List[str]] = None,
+        api_key: Optional[str] = None,
+        max_scans: Optional[int] = None,
+    ) -> int:
         """
-        Query MusicBrainz WS/2 API for releases linked to Bandcamp URLs.
-        
+        Query MusicBrainz WS/2 API for Creative Commons releases linked to Bandcamp URLs
+        via Creative Commons URL relationships (/ws/2/url?resource=...&inc=release-rels).
+
         Args:
-            limit: Max albums to seed
-            tags: Filter by genre/tag (e.g., ["folk"]) - optional
+            limit: Max new albums to seed
+            tags: Optional genre/tag filter (e.g., ["folk", "acoustic"])
+            api_key: Optional MusicBrainz API key (auto-loaded from env/file if omitted)
+            max_scans: Optional cap on how many MusicBrainz releases to scan (None = unlimited)
         """
         self.current_focus = "seed:musicbrainz"
-        self._emit_progress("Querying MusicBrainz for Bandcamp releases...")
+        self._emit_progress("Querying MusicBrainz for Creative Commons Bandcamp releases...")
+        resolved_key = self._resolve_musicbrainz_api_key(api_key)
         mb_headers = {
             "User-Agent": "open-camp/0.1 (https://github.com/mosswild/open-camp)",
             "Accept": "application/json",
         }
+        if resolved_key:
+            mb_headers["Authorization"] = f"Bearer {resolved_key}"
+            self._emit_progress("Using MusicBrainz API key for rate limit bypass")
+
+        target_limit = limit if limit is not None else 50
+        tag_filter = {t.strip().lower() for t in (tags or []) if t and t.strip()}
+        scanned = 0
         inserted = 0
-        offset = 0
-        page_size = 25
-        
-        # Build MusicBrainz query params - add CC tag filter if target_licenses is specified
-        # Also add genre/tag filter if tags is specified
-        mb_query_params = {
-            "fmt": "json",
-            "limit": page_size,
-            "offset": offset,
+
+        cc_license_urls: Dict[str, List[str]] = {
+            "CC0": ["https://creativecommons.org/publicdomain/zero/1.0/"],
+            "CC BY": [
+                "https://creativecommons.org/licenses/by/4.0/",
+                "https://creativecommons.org/licenses/by/3.0/",
+            ],
+            "CC BY-SA": [
+                "https://creativecommons.org/licenses/by-sa/4.0/",
+                "https://creativecommons.org/licenses/by-sa/3.0/",
+            ],
+            "CC BY-NC": [
+                "https://creativecommons.org/licenses/by-nc/4.0/",
+                "https://creativecommons.org/licenses/by-nc/3.0/",
+            ],
+            "CC BY-NC-SA": [
+                "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+                "https://creativecommons.org/licenses/by-nc-sa/3.0/",
+            ],
+            "CC BY-NC-ND": [
+                "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/",
+            ],
         }
-        
-        # Dynamically add CC license tag filter if target_licenses is set
-        # This reduces the number of releases we need to fetch details for
-        if self.target_licenses:
-            # Map target licenses to MusicBrainz tag names
-            # Accepts both "CC BY" (with space) and "CC-BY" (with dash) formats
-            cc_tag_map = {
-                "CC0": "cc0",
-                "CC-BY": "cc-by",
-                "CC BY": "cc-by",
-                "CC BY-SA": "cc-by-sa",
-                "CC-BY-SA": "cc-by-sa",
-                "CC BY-NC": "cc-by-nc",
-                "CC-BY-NC": "cc-by-nc",
-                "CC BY-NC-SA": "cc-by-nc-sa",
-                "CC-BY-NC-SA": "cc-by-nc-sa",
-                "CC BY-NC-ND": "cc-by-nc-nd",
-                "CC-BY-NC-ND": "cc-by-nc-nd",
-            }
-            # Build tag query: tag:"cc0" OR tag:"cc-by" OR ...
-            tags = tags or []  # Use passed tags or empty list
-            cc_tags = []
-            for lic in self.target_licenses:
-                # Normalize license name: replace hyphens with spaces for mapping lookup
-                lic_normalized = lic.replace("-", " ")
-                tag = cc_tag_map.get(lic_normalized, lic_normalized.lower().replace("-", "-"))
-                cc_tags.append(f'tag:"{tag}"')
-            if cc_tags:
-                # Add CC tag filter to reduce API calls
-                mb_query_params["query"] = " OR ".join(cc_tags)
-                self._emit_progress(f"Querying MusicBrainz with CC tags: {', '.join(self.target_licenses)}")
-            else:
-                self._emit_progress("Querying MusicBrainz (no CC tag filter)")
-        else:
-            self._emit_progress("Querying MusicBrainz (no license filter)")
-        
-        # Add genre/tag filter if tags is specified
-        if tags:
-            # Build genre filter: tag:"folk" OR tag:"acoustic" etc.
-            genre_tags = " OR ".join([f'tag:"{t}"' for t in tags])
-            if mb_query_params.get("query"):
-                mb_query_params["query"] = f'{mb_query_params["query"]} AND ({genre_tags})'
-            else:
-                mb_query_params["query"] = genre_tags
-            self._emit_progress(f"Querying MusicBrainz with tags: {', '.join(tags)}")
-        
-        # Use a fixed page_size for pagination (ignore limit for MusicBrainz pagination)
-        while inserted < (limit or 50) and not self.should_stop():
-            time.sleep(1.1)  # MusicBrainz enforces <= 1 req/sec
-            resp = self.session.get(
-                "https://musicbrainz.org/ws/2/release",
-                params=mb_query_params,
+
+        active_licenses = [
+            lic for lic in ALL_CC_LICENSES
+            if not self.target_licenses or lic in self.target_licenses
+        ]
+        target_cc_urls: List[str] = []
+        for lic in active_licenses:
+            target_cc_urls.extend(cc_license_urls.get(lic, []))
+
+        self._emit_progress(
+            f"Querying MusicBrainz CC URL relations for: {', '.join(active_licenses)}"
+            + (f" (tags: {', '.join(sorted(tag_filter))})" if tag_filter else "")
+        )
+
+        # Fetch release MBID lists for each CC license URL, then interleave round-robin
+        release_queues: List[List[str]] = []
+        seen_mbids: Set[str] = set()
+        for cc_url in target_cc_urls:
+            if self.should_stop():
+                break
+            resp = self._mb_get(
+                "https://musicbrainz.org/ws/2/url",
+                params={"resource": cc_url, "inc": "release-rels", "fmt": "json"},
                 headers=mb_headers,
-                timeout=20,
             )
-            if resp.status_code != 200:
-                logger.warning("MusicBrainz search returned HTTP %d", resp.status_code)
-                break
-            releases = resp.json().get("releases") or []
-            if not releases:
-                break
-            offset += len(releases)
-            
-            for rel in releases:
-                if inserted >= limit or self.should_stop():
-                    break
-                mbid = rel.get("id")
-                if not mbid:
-                    continue
-                
-                # Fetch detailed release info including cover art
-                time.sleep(1.1)
-                detail_resp = self.session.get(
-                    f"https://musicbrainz.org/ws/2/release/{mbid}",
-                    params={"inc": "url-rels+artist-credits+tags+recordings+cover-art", "fmt": "json"},
-                    headers=mb_headers,
-                    timeout=20,
+            if not resp or resp.status_code != 200:
+                logger.warning(
+                    "MusicBrainz URL lookup failed for %s (HTTP %s)",
+                    cc_url,
+                    resp.status_code if resp else "error",
                 )
-                if detail_resp.status_code != 200:
+                continue
+            rels = resp.json().get("relations") or []
+            mbids: List[str] = []
+            for r_obj in rels:
+                rel_id = (r_obj.get("release") or {}).get("id")
+                if rel_id and rel_id not in seen_mbids:
+                    seen_mbids.add(rel_id)
+                    mbids.append(rel_id)
+            if mbids:
+                release_queues.append(mbids)
+                self._emit_progress(f"Found {len(mbids)} MusicBrainz releases for {cc_url}")
+
+        # Also check existing catalog.json URLs so items already in DB or JSON don't count toward max_scans
+        catalog_urls: Set[str] = set()
+        catalog_path = os.path.join(REPO_DATA_DIR, "catalog.json")
+        if os.path.isfile(catalog_path):
+            try:
+                with open(catalog_path, "r", encoding="utf-8") as cf:
+                    cat_data = json.load(cf)
+                if isinstance(cat_data, list):
+                    for entry in cat_data:
+                        if isinstance(entry, dict) and entry.get("album_url"):
+                            norm = normalize_bandcamp_url(entry["album_url"])
+                            if norm:
+                                catalog_urls.add(norm)
+            except Exception:
+                pass
+
+        # Round-robin across license queues so all requested licenses are sampled
+        indices = [0] * len(release_queues)
+        while inserted < target_limit and (max_scans is None or scanned < max_scans) and not self.should_stop():
+            progressed = False
+            for q_idx, queue in enumerate(release_queues):
+                if inserted >= target_limit or (max_scans is not None and scanned >= max_scans) or self.should_stop():
+                    break
+                if indices[q_idx] >= len(queue):
                     continue
-                detail = detail_resp.json()
-                
-                # Keep ONLY releases with a Bandcamp album/track URL
-                bc_urls = []
-                for r_obj in detail.get("relations") or []:
-                    res = (r_obj.get("url") or {}).get("resource") or ""
-                    if ".bandcamp.com/album/" in res or ".bandcamp.com/track/" in res:
-                        bc_urls.append(res)
-                
+                progressed = True
+                release_mbid = queue[indices[q_idx]]
+                indices[q_idx] += 1
+
+                release_detail_resp = self._mb_get(
+                    f"https://musicbrainz.org/ws/2/release/{release_mbid}",
+                    params={"inc": "url-rels+tags", "fmt": "json"},
+                    headers=mb_headers,
+                )
+                if not release_detail_resp or release_detail_resp.status_code != 200:
+                    continue
+                release_detail = release_detail_resp.json()
+
+                bc_urls = [
+                    (r_obj.get("url") or {}).get("resource") or ""
+                    for r_obj in (release_detail.get("relations") or [])
+                    if ".bandcamp.com/album/" in ((r_obj.get("url") or {}).get("resource") or "")
+                    or ".bandcamp.com/track/" in ((r_obj.get("url") or {}).get("resource") or "")
+                ]
                 if not bc_urls:
-                    # Skip - not a Bandcamp release
                     continue
-                
+
                 album_url = normalize_bandcamp_url(bc_urls[0])
-                if not album_url or self.is_url_seen(album_url):
+                if not album_url or self.is_url_seen(album_url) or album_url in catalog_urls:
                     self.skipped_seen_count += 1
                     continue
-                
-                # Get cover art from MusicBrainz if available
-                cover_url = ""
-                cover_art = detail.get("cover-art") or {}
-                if cover_art.get("front") and cover_art["front"].get("image"):
-                    cover_url = cover_art["front"]["image"]
-                
-                mb_tags = [
+
+                mb_tags = {
                     (t.get("name") or "").strip().lower()
-                    for t in (detail.get("tags") or [])
+                    for t in (release_detail.get("tags") or [])
                     if t.get("name")
-                ]
-                
-                # Get license info from relations
-                lic_url = ""
-                lic_type, lic_ver, canonical_lic_url = "Unknown", "", ""
-                for r_obj in detail.get("relations") or []:
-                    res = (r_obj.get("url") or {}).get("resource") or ""
-                    if "creativecommons.org/" in res:
-                        lic_url = res
-                
-                # Parse license from URL if present
-                if lic_url:
-                    m = re.search(
-                        r"creativecommons\.org/licenses/(by(?:-nc)?(?:-sa|-nd)?)/(\d+\.\d+)",
-                        lic_url.lower(),
-                    )
-                    if m and m.group(1) in CC_URL_MAP:
-                        lic_type = CC_URL_MAP[m.group(1)]
-                        lic_ver = m.group(2)
-                        canonical_lic_url = f"https://creativecommons.org/licenses/{m.group(1)}/{lic_ver}/"
-                
-                # Check for CC0 tags
-                if any(t in ("cc0", "public domain") for t in mb_tags):
-                    lic_type, lic_ver, canonical_lic_url = "CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/"
-                
-                # Check MusicBrainz tags for CC license indicators
-                mb_cc_tags = ["creative commons", "cc", "cc-by", "public domain", "cc0"]
-                if any(tag in mb_tags for tag in mb_cc_tags) and not lic_url:
-                    # Default to CC BY if tags suggest CC but no license URL
-                    lic_type, lic_ver, canonical_lic_url = "CC BY", "4.0", "https://creativecommons.org/licenses/by/4.0/"
-                
-                # Filter by target_licenses if specified
-                if self.target_licenses and lic_type not in self.target_licenses:
-                    continue
-                
-                # Skip if license is unknown or non-CC
-                if lic_type == "Unknown":
-                    continue
-                
-                artist_parts = [
-                    ac.get("name") or (ac.get("artist") or {}).get("name", "")
-                    for ac in (detail.get("artist-credit") or [])
-                ]
-                artist = "".join(artist_parts).strip() or "Unknown Artist"
-                title = (detail.get("title") or "Untitled").strip()
-                release_date = parse_bandcamp_date(detail.get("date"))
-                
-                # Parse tracks from MusicBrainz
-                tracks: List[Dict[str, Any]] = []
-                for media in detail.get("media") or []:
-                    for tr in media.get("tracks") or []:
-                        dur_ms = tr.get("length") or 0
-                        tracks.append({
-                            "title": (tr.get("title") or "").strip(),
-                            "track_url": album_url,
-                            "duration": round(float(dur_ms) / 1000.0, 1) if dur_ms else 0.0,
-                        })
-                if not tracks:
-                    tracks.append({"title": title, "track_url": album_url, "duration": 0.0})
-                
-                # Fetch embed_id from Bandcamp (required for playback)
-                self._emit_progress(f"Fetching embed_id for {title}...")
-                fetch_resp = self.fetch_with_stealth(album_url)
-                if not fetch_resp:
-                    # Do NOT save the record if Bandcamp fetch fails
-                    # This ensures we only save records with valid embed_id
-                    logger.warning(f"Skipping {title} - Bandcamp fetch failed (no embed_id)")
-                    continue
-                
-                soup = BeautifulSoup(fetch_resp.text, "html.parser")
-                
-                # Extract cover image from Bandcamp if not available from MusicBrainz
-                if not cover_url:
-                    art_img = soup.select_one("#tralbumArt img") or soup.find("meta", property="og:image")
-                    if art_img:
-                        cover_url = art_img.get("src") or art_img.get("content") or ""
-                
-                # Extract embed_id from data-tralbum JSON
-                tr_script = soup.find("script", attrs={"data-tralbum": True})
-                if tr_script and tr_script.get("data-tralbum"):
-                    try:
-                        tralbum = json.loads(tr_script["data-tralbum"])
-                        current = tralbum.get("current") or {}
-                        if tralbum.get("id"):
-                            embed_id = str(tralbum["id"])
-                        elif current.get("id"):
-                            embed_id = str(current["id"])
-                        else:
-                            embed_id = ""
-                    except Exception:
-                        embed_id = ""
-                else:
-                    embed_id = ""
-                
-                # Skip if no embed_id (required for playback)
-                if not embed_id:
-                    logger.warning(f"Skipping {title} - no embed_id found")
-                    continue
-                
-                album_record = {
-                    "album_url": album_url,
-                    "title": title,
-                    "artist": artist,
-                    "embed_id": embed_id,
-                    "cover_url": cover_url,
-                    "tags": mb_tags,
-                    "minimum_price": 0.0,
-                    "release_date": release_date,
-                    "scraped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "tracks": tracks,
-                    "license_type": lic_type,
-                    "license_version": lic_ver,
-                    "license_url": canonical_lic_url,
-                    "custom_credit_note": "",
                 }
-                self._save_album(album_record)
-                inserted += 1
-                self.saved_count += 1
-                self._emit_progress(f"MusicBrainz saved [{lic_type}] {artist} — {title}")
-        
+
+                scanned += 1
+                saved = self.process_release_url(
+                    album_url,
+                    tag_filter=tag_filter or None,
+                    extra_tags=mb_tags,
+                )
+                if saved:
+                    inserted += 1
+
+            if not progressed:
+                break
+
         return inserted
 
 
@@ -2092,6 +2100,12 @@ def main() -> int:
         help="Index Bandcamp Creative Commons releases from the MusicBrainz API",
     )
     parser.add_argument(
+        "--max-scans",
+        type=int,
+        default=None,
+        help="Optional cap on how many MusicBrainz release-groups to scan (default: unlimited)",
+    )
+    parser.add_argument(
         "--push",
         action="store_true",
         help="Push updated data/catalog.json to GitHub via REST API upon completion",
@@ -2130,8 +2144,8 @@ def main() -> int:
             scraper.seed_from_ccbc(limit=limit, priority_tags=seed_tags)
         
         if args.seed_musicbrainz:
-            # MusicBrainz can use priority_tags for folk filtering
-            scraper.seed_from_musicbrainz(limit=limit, tags=priority_tags)
+            seed_tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
+            scraper.seed_from_musicbrainz(limit=limit, tags=seed_tags, max_scans=args.max_scans)
         
         if not args.seed_ccbc and not args.seed_musicbrainz:
             if args.url:

@@ -1,0 +1,28 @@
+# Python virtual environment & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment & local container mounts
+.env
+config/
+
+# Local SQLite database files
+data/opencamp.db
+data/opencamp.db-journal
+data/opencamp.db-wal
+data/opencamp.db-shm
+*.db
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+
+# API Keys
+MUSICBRAINZ_API_KEY
+*.env
+.env

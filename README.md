@@ -93,7 +93,7 @@ open-camp/
 ```
 
 ### Scraper Behavior, CLI Overrides & Studio API
-* **CLI Flags (`argparse`):** `--seed-ccbc` (preload from `handeyeco/cc-bc`), `--seed-musicbrainz` (index Bandcamp-linked CC/CC0 releases from MusicBrainz WS/2 API), `--tags`, `--licenses`, `--artist` (Bandcamp artist `/music` URL), `--url` (single Bandcamp `/album/...` or `/track/...` URL for instant indexing), `--bandcamp-playlist` (Bandcamp fan playlist or `/wishlist` URL), `--limit`, `--delay` (default `1.5s` with exponential backoff on `HTTP 429`), and `--push` (push updated `data/catalog.json` to GitHub on completion). Any flag passed overrides `scraper_config.json`.
+* **CLI Flags (`argparse`):** `--seed-ccbc` (preload from `handeyeco/cc-bc`), `--seed-musicbrainz` (index Bandcamp-linked CC/CC0 releases from MusicBrainz WS/2 API via CC URL relationships), `--tags`, `--licenses` (accepts both `"CC BY"` and `"cc-by"` formats), `--artist` (Bandcamp artist `/music` URL), `--url` (single Bandcamp `/album/...` or `/track/...` URL for instant indexing), `--bandcamp-playlist` (Bandcamp fan playlist or `/wishlist` URL), `--limit`, `--max-scans` (optional cap on scanned MusicBrainz releases), `--delay` (default `1.5s` with exponential backoff on `HTTP 429`), and `--push` (push updated `data/catalog.json` to GitHub on completion). Any flag passed overrides `scraper_config.json`.
 * **Studio Scraper, Lookup & Bandcamp Sync API (`server.py`):**
   * `GET / POST /api/scraper/config`: Reads and saves `priority_tags`, `target_licenses`, `limit`, `delay`, `auto_push_github`, `bandcamp_username`, and the automated schedule (`schedule_enabled`, `schedule_interval_hours`, `schedule_time`) in `${DATA_DIR}/scraper_config.json` (seeded from `data/scraper_config.json`), dynamically updating the in-container scheduler without restarting Docker.
   * `POST /api/scraper/run`: Starts an asynchronous background scrape on the home server (supporting default priority config, custom tag/limit overrides, a single `--url` album/track lookup, or an `--artist` discography URL) and automatically pushes `data/catalog.json` to GitHub upon completion if `auto_push_github` is enabled.
@@ -103,7 +103,9 @@ open-camp/
 * **Targeted Priority Discovery & Multi-Source Seeding (`cc-bc` + MusicBrainz + `py_bandcamp`):**
   * `--seed-ccbc` preloads `opencamp.db` from `handeyeco/cc-bc` (`licenses.json`, `tags.json`, `urls.json` with `bc_id`s).
   * `--seed-musicbrainz` queries MusicBrainz's official WS/2 API strictly for releases with Bandcamp URLs and Creative Commons / `CC0` tags or licenses.
-  * [`py_bandcamp`](https://github.com/LeMetadatarr/py_bandcamp) (`BandCamp.search_tag`, `BandCamp.get_recommendations`, and `mediavocab` `Release` / `release.license.is_open()` models) alongside Bandcamp's Discover JSON endpoint (`/api/discover/1/discover_web`, 48 albums per page) handles live discovery—all deduplicated by `album_url` in `opencamp.db` (`seen_urls` + `albums` `PRIMARY KEY`) so sources never collide.
+  * [`py_bandcamp`](https://github.com/LeMetadatarr/py_bandcamp) (`BandCamp.search`, `BandCamp.album_to_release`, and `mediavocab` models) alongside Bandcamp's Discover JSON endpoint (`/api/discover/1/discover_web`, 48 albums per page) handles live discovery—all deduplicated by `album_url` in `opencamp.db` (`seen_urls` + `albums` `PRIMARY KEY`) so sources never collide.
+
+**Note:** The LeMetadatarr version of py_bandcamp (0.14.3a1) is used, which supports `curl_cffi` transport for bypassing Fastly's bot challenge on Bandcamp's search endpoint.
     > **Upstream `py_bandcamp` caveat ("Search caveat: Fastly JS challenge"):**
     >
     > Bandcamp's `/search` endpoint sits behind a Fastly bot challenge that rejects vanilla `requests` TLS fingerprints. A blocked search raises `BandcampBlocked`. Keyword search and tag search both use that endpoint. Album and track page fetches are unaffected. For live search, install the `[stealth]` extra and set `PYBANDCAMP_TRANSPORT=curl_cffi` (see [`docs/transport.md`](https://github.com/LeMetadatarr/py_bandcamp/blob/dev/docs/transport.md) in the upstream repo). Playwright is not required.
@@ -375,10 +377,32 @@ sqlite3 data/opencamp.db "DELETE FROM seen_urls WHERE album_url = 'https://...'"
 
 #### 6. Seed Sources
 
-- **`--seed-ccbc`**: Loads from `handeyeco/cc-bc` GitHub dataset (no Bandcamp queries)
-- **`--seed-musicbrainz`**: Queries MusicBrainz WS/2 API for releases with Bandcamp URLs and CC tags
-- **`--tags`**: Uses Bandcamp's Discover/Tag endpoints (may hit Fastly; requires stealth mode)
+- **`--seed-ccbc`**: Loads from `handeyeco/cc-bc` GitHub dataset (no Bandcamp queries) - **WORKING**
+- **`--seed-musicbrainz`**: Queries MusicBrainz WS/2 `/ws/2/url?resource=<cc_url>&inc=release-rels` for Creative Commons license URL relationships, checks each release for Bandcamp URLs, and verifies/indexes via Bandcamp stealth mode - **WORKING** (automatically uses `MUSICBRAINZ_API_KEY` from env or gitignored `MUSICBRAINZ_API_KEY` file, with 503 retry backoff).
+- **`--tags`**: Uses Bandcamp's Discover/Tag endpoints (blocked by Fastly; requires stealth mode but currently not working)
 - **`--artist`**: Scrapes artist's `/music` discography (album/track pages, not search endpoint)
+
+**Note:** Bandcamp's `/search` endpoint is blocked by Fastly's bot challenge. Tag-based search via `BandCamp.search_tag()` is not functional. MusicBrainz stores Creative Commons licenses as URL relationships (`https://creativecommons.org/licenses/...`, `.../publicdomain/zero/1.0/`) rather than user tags, so `--seed-musicbrainz` queries those license URLs directly, interleaves across your `--licenses` filter (supports both `CC BY` and `cc-by` formats), and optionally filters by `--tags` (or caps scans with `--max-scans`).
+
+**⚠️ IMPORTANT: Never commit your MusicBrainz API key to git!**
+
+Get your API key from: https://musicbrainz.org/settings/account
+
+`seed_from_musicbrainz()` resolves the API key automatically in this order:
+1. Explicit `api_key=...` argument
+2. `MUSICBRAINZ_API_KEY` environment variable:
+   ```bash
+   export MUSICBRAINZ_API_KEY='your_api_key_here'
+   ```
+3. A gitignored `MUSICBRAINZ_API_KEY` file in the repo root
+
+Example CLI run:
+```bash
+PYBANDCAMP_TRANSPORT=curl_cffi .venv/bin/python scraper.py \
+  --seed-musicbrainz \
+  --licenses "cc0,cc-by,cc-by-sa" \
+  --limit 50
+```
 
 #### 7. Rate Limiting & Backoff
 
