@@ -413,6 +413,203 @@ class TestScraperUnit(unittest.TestCase):
         decoded = json.loads(base64.b64decode(sent_payload["content"]).decode("utf-8"))
         self.assertEqual(decoded[0]["title"], "Roundtrip")
 
+    def test_scrape_bandcamp_url_with_default_curl_cffi_stealth(self):
+        from curl_cffi import requests as curl_requests
+
+        # Ensure curl_cffi stealth is enabled by default even when PYBANDCAMP_TRANSPORT is unset
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYBANDCAMP_TRANSPORT", None)
+            s = sc.BandcampScraper(db_path=self.db_path, delay=0.2)
+
+        self.assertIsInstance(s.session, curl_requests.Session)
+        album = s.process_release_url("https://holiznacc0.bandcamp.com/track/city-in-the-rearview")
+        self.assertIsNotNone(album)
+        self.assertEqual(album["artist"], "Holizna")
+        self.assertEqual(album["title"], "City In The Rearview")
+        self.assertTrue(album["license_type"].startswith("CC"))
+        self.assertTrue(album["embed_id"])
+        self.assertTrue(album["cover_url"])
+
+    def test_multi_source_pipeline_ccbc_musicbrainz_and_urls_same_db(self):
+        s = sc.BandcampScraper(
+            db_path=self.db_path,
+            delay=0.2,
+            target_licenses=["cc0", "cc-by", "cc-by-sa"],
+        )
+        self.assertEqual(sc.get_all_albums(self.db_path), [])
+
+        licenses_payload = [{"bc_id": 1, "name": "by", "url": "https://creativecommons.org/licenses/by/4.0/"}]
+        tags_payload = [{"tag_id": 10, "name": "folk"}]
+
+        rounds = [
+            {
+                "ccbc_urls": [
+                    {"url": "https://ccbc1.bandcamp.com/album/one", "title": "CCBC One", "artist": "CCBC Artist", "license": 1, "tags": [10]},
+                    {"url": "https://shared.bandcamp.com/album/overlap", "title": "Shared Album", "artist": "Shared Artist", "license": 1, "tags": [10]},
+                ],
+                "expected_ccbc_inserted": 2,
+                "mb_zero_rels": [{"release": {"id": "mb-shared"}}, {"release": {"id": "mb-new-1"}}],
+                "mb_by_rels": [{"release": {"id": "mb-new-2"}}],
+                "mb_url_map": {
+                    "mb-shared": "https://shared.bandcamp.com/album/overlap",
+                    "mb-new-1": "https://mb1.bandcamp.com/album/mb-one",
+                    "mb-new-2": "https://mb2.bandcamp.com/album/mb-two",
+                },
+                "mb_htmls": [
+                    _make_bandcamp_html(
+                        title="MB One",
+                        artist="MB Artist 1",
+                        license_url="https://creativecommons.org/publicdomain/zero/1.0/",
+                        tags=["ambient"],
+                        embed_id="1001",
+                    ),
+                    _make_bandcamp_html(
+                        title="MB Two",
+                        artist="MB Artist 2",
+                        license_url="https://creativecommons.org/licenses/by-sa/4.0/",
+                        tags=["folk"],
+                        embed_id="1002",
+                    ),
+                ],
+                "expected_mb_inserted": 2,
+                "dup_url": "https://mb1.bandcamp.com/album/mb-one",
+                "direct_url": "https://direct1.bandcamp.com/track/solo",
+                "direct_html": _make_bandcamp_html(
+                    title="Direct Solo",
+                    artist="Direct Artist",
+                    license_url="https://creativecommons.org/licenses/by/4.0/",
+                    tags=["acoustic"],
+                    embed_id="2001",
+                ),
+                "expected_total": 5,
+            },
+            {
+                "ccbc_urls": [
+                    {"url": "https://ccbc1.bandcamp.com/album/one", "title": "CCBC One", "artist": "CCBC Artist", "license": 1, "tags": [10]},
+                    {"url": "https://ccbc2.bandcamp.com/album/two", "title": "CCBC Two", "artist": "CCBC Artist 2", "license": 1, "tags": [10]},
+                ],
+                "expected_ccbc_inserted": 1,
+                "mb_zero_rels": [{"release": {"id": "mb-new-1"}}, {"release": {"id": "mb-new-3"}}],
+                "mb_by_rels": [],
+                "mb_url_map": {
+                    "mb-new-1": "https://mb1.bandcamp.com/album/mb-one",
+                    "mb-new-3": "https://mb3.bandcamp.com/album/mb-three",
+                },
+                "mb_htmls": [
+                    _make_bandcamp_html(
+                        title="MB Three",
+                        artist="MB Artist 3",
+                        license_url="https://creativecommons.org/publicdomain/zero/1.0/",
+                        tags=["folk"],
+                        embed_id="1003",
+                    ),
+                ],
+                "expected_mb_inserted": 1,
+                "dup_url": "https://direct1.bandcamp.com/track/solo",
+                "direct_url": "https://direct2.bandcamp.com/track/duo",
+                "direct_html": _make_bandcamp_html(
+                    title="Direct Duo",
+                    artist="Direct Artist 2",
+                    license_url="https://creativecommons.org/licenses/by-sa/4.0/",
+                    tags=["acoustic"],
+                    embed_id="2002",
+                ),
+                "expected_total": 8,
+            },
+        ]
+
+        for cfg in rounds:
+            def fake_ccbc_get(url, timeout=30, _urls=cfg["ccbc_urls"]):
+                r = MagicMock(status_code=200)
+                if url.endswith("licenses.json"):
+                    r.json.return_value = licenses_payload
+                elif url.endswith("tags.json"):
+                    r.json.return_value = tags_payload
+                elif url.endswith("urls.json"):
+                    r.json.return_value = _urls
+                return r
+
+            with patch.object(s.session, "get", side_effect=fake_ccbc_get):
+                ccbc_inserted = s.seed_from_ccbc(limit=10)
+            self.assertEqual(ccbc_inserted, cfg["expected_ccbc_inserted"])
+
+            def fake_mb_get(url, params, headers, max_retries=3, _cfg=cfg):
+                resp = MagicMock(status_code=200)
+                if url.endswith("/ws/2/url"):
+                    res_url = params.get("resource", "")
+                    if "zero/1.0" in res_url:
+                        resp.json.return_value = {"relations": _cfg["mb_zero_rels"]}
+                    elif "by/4.0" in res_url:
+                        resp.json.return_value = {"relations": _cfg["mb_by_rels"]}
+                    else:
+                        resp.json.return_value = {"relations": []}
+                    return resp
+
+                mbid = url.rsplit("/", 1)[-1]
+                resp.json.return_value = {
+                    "relations": [{"url": {"resource": _cfg["mb_url_map"][mbid]}}],
+                    "tags": [],
+                }
+                return resp
+
+            with patch.object(s, "_mb_get", side_effect=fake_mb_get), \
+                 patch.object(s, "fetch_with_stealth", side_effect=[
+                     MagicMock(status_code=200, text=h) for h in cfg["mb_htmls"]
+                 ]), \
+                 patch("scraper.time.sleep"):
+                mb_inserted = s.seed_from_musicbrainz(limit=10)
+            self.assertEqual(mb_inserted, cfg["expected_mb_inserted"])
+
+            with patch.object(s, "fetch_with_stealth", return_value=MagicMock(status_code=200, text=cfg["direct_html"])), \
+                 patch("scraper.time.sleep"):
+                dup = s.process_release_url(cfg["dup_url"])
+                direct = s.process_release_url(cfg["direct_url"])
+
+            self.assertIsNotNone(dup)
+            self.assertIsNotNone(direct)
+            self.assertEqual(len(sc.get_all_albums(self.db_path)), cfg["expected_total"])
+
+        # Verify all 8 records in DB and exported catalog.json
+        all_albums = sc.get_all_albums(self.db_path)
+        self.assertEqual(len(all_albums), 8)
+        by_url = {a["album_url"]: a for a in all_albums}
+        self.assertEqual(
+            set(by_url.keys()),
+            {
+                "https://ccbc1.bandcamp.com/album/one",
+                "https://ccbc2.bandcamp.com/album/two",
+                "https://shared.bandcamp.com/album/overlap",
+                "https://mb1.bandcamp.com/album/mb-one",
+                "https://mb2.bandcamp.com/album/mb-two",
+                "https://mb3.bandcamp.com/album/mb-three",
+                "https://direct1.bandcamp.com/track/solo",
+                "https://direct2.bandcamp.com/track/duo",
+            },
+        )
+
+        for album in all_albums:
+            for required in ("album_url", "title", "artist", "license_type", "license_url", "scraped_at"):
+                self.assertTrue(album.get(required), f"Missing {required} on {album.get('album_url')}")
+            self.assertIsInstance(album["tags"], list)
+
+        for scraped_url in (
+            "https://mb1.bandcamp.com/album/mb-one",
+            "https://mb2.bandcamp.com/album/mb-two",
+            "https://mb3.bandcamp.com/album/mb-three",
+            "https://direct1.bandcamp.com/track/solo",
+            "https://direct2.bandcamp.com/track/duo",
+        ):
+            rec = by_url[scraped_url]
+            self.assertTrue(rec["embed_id"])
+            self.assertTrue(rec["cover_url"])
+            self.assertGreaterEqual(len(rec["tracks"]), 1)
+
+        exported = sc.export_catalog_json(db_path=self.db_path, data_dir=self.repo_data)
+        self.assertEqual(exported, 8)
+        with open(os.path.join(self.repo_data, "catalog.json"), "r", encoding="utf-8") as cf:
+            cat_rows = json.load(cf)
+        self.assertEqual(len(cat_rows), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

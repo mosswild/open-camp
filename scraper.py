@@ -895,8 +895,10 @@ class BandcampScraper:
         if transport:
             try:
                 from py_bandcamp import set_session
-                from curl_cffi.requests import get, post as curl_get, curl_post
-                stealth_session = curl_get.Session()
+                from curl_cffi import requests as curl_requests
+                curl_get = curl_requests.get
+                curl_post = curl_requests.post
+                stealth_session = curl_requests.Session()
                 stealth_session.headers.update({
                     "Accept": "application/json, text/javascript, */*; q=0.01",
                     "Accept-Language": "en-US,en;q=0.5",
@@ -930,8 +932,8 @@ class BandcampScraper:
                 logger.warning(f"Failed to set stealth session: {e}")
         # Always ensure requests is available for fallback
         try:
-            from curl_cffi.requests import get, post as curl_get, curl_post
-            session = curl_get.Session()
+            from curl_cffi import requests as curl_requests
+            session = curl_requests.Session()
             session.headers.update({"User-Agent": USER_AGENT})
         except ImportError:
             import requests
