@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+config/
+data/opencamp.db*
+.env
+MUSICBRAINZ_API_KEY
+tests/
+chat_logs/
+.DS_Store

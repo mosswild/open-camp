@@ -48,6 +48,7 @@ logger = logging.getLogger("open-camp.scraper")
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATA_DIR = os.environ.get("DATA_DIR", os.path.join(ROOT_DIR, "data"))
 REPO_DATA_DIR = os.path.join(ROOT_DIR, "data")
+CATALOG_CHUNK_SIZE = 5000
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -62,9 +63,18 @@ ALL_CC_LICENSES = [
     "CC BY-NC",
     "CC BY-NC-SA",
     "CC BY-NC-ND",
+    "Royalty-Free",
 ]
 
-LICENSE_TAG_SEEDS = ["cc0", "public-domain", "creative-commons", "by", "royalty-free"]
+LICENSE_TAG_SEEDS = [
+    "cc0",
+    "public-domain",
+    "creative-commons",
+    "by",
+    "royalty-free",
+    "dmca-safe",
+    "copyright-free",
+]
 
 CC_URL_MAP = {
     "by": "CC BY",
@@ -188,15 +198,35 @@ def init_db(db_path: Optional[str] = None) -> str:
                     license_type TEXT NOT NULL,
                     license_version TEXT DEFAULT '',
                     license_url TEXT DEFAULT '',
-                    custom_credit_note TEXT DEFAULT ''
+                    custom_credit_note TEXT DEFAULT '',
+                    source TEXT DEFAULT 'bandcamp',
+                    enriched INTEGER DEFAULT 1
                 )
                 """
             )
+            existing_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(albums)").fetchall()
+            }
+            if "source" not in existing_cols:
+                conn.execute("ALTER TABLE albums ADD COLUMN source TEXT DEFAULT 'bandcamp'")
+            if "enriched" not in existing_cols:
+                conn.execute("ALTER TABLE albums ADD COLUMN enriched INTEGER DEFAULT 1")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS seen_urls (
                     album_url TEXT PRIMARY KEY,
                     status TEXT NOT NULL,
+                    checked_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS seen_mbids (
+                    mbid TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    album_url TEXT DEFAULT '',
+                    tags_json TEXT DEFAULT '[]',
                     checked_at TEXT NOT NULL
                 )
                 """
@@ -256,23 +286,44 @@ def init_db(db_path: Optional[str] = None) -> str:
 
 
 def bootstrap_db_from_catalog(db_path: Optional[str] = None) -> int:
-    """Stateless bootstrap: upsert any existing data/catalog.json records into SQLite."""
+    """Stateless bootstrap: upsert any existing catalog_manifest.json chunks or catalog.json into SQLite."""
     path = db_path or get_db_path()
-    catalog_file = None
-    for candidate in get_catalog_paths():
-        if os.path.exists(candidate):
-            catalog_file = candidate
-            break
-    if not catalog_file:
-        return 0
+    items: List[Dict[str, Any]] = []
 
-    try:
-        with open(catalog_file, "r", encoding="utf-8") as f:
-            items = json.load(f)
-        if not isinstance(items, list):
+    # Prefer chunked manifest if present
+    manifest_dir = next(
+        (d for d in {DEFAULT_DATA_DIR, REPO_DATA_DIR} if os.path.exists(os.path.join(d, "catalog_manifest.json"))),
+        None,
+    )
+    if manifest_dir:
+        try:
+            with open(os.path.join(manifest_dir, "catalog_manifest.json"), "r", encoding="utf-8") as mf:
+                manifest = json.load(mf)
+            for chunk_name in manifest.get("chunks") or []:
+                chunk_path = os.path.join(manifest_dir, chunk_name)
+                if os.path.exists(chunk_path):
+                    with open(chunk_path, "r", encoding="utf-8") as cf:
+                        chunk_items = json.load(cf)
+                        if isinstance(chunk_items, list):
+                            items.extend(chunk_items)
+        except Exception as exc:
+            logger.warning("Could not bootstrap from catalog_manifest.json: %s", exc)
+            items = []
+
+    if not items:
+        catalog_file = next((c for c in get_catalog_paths() if os.path.exists(c)), None)
+        if not catalog_file:
             return 0
-    except Exception as exc:
-        logger.warning("Could not bootstrap from %s: %s", catalog_file, exc)
+        try:
+            with open(catalog_file, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                items = loaded
+        except Exception as exc:
+            logger.warning("Could not bootstrap from %s: %s", catalog_file, exc)
+            return 0
+
+    if not items:
         return 0
 
     inserted = 0
@@ -359,6 +410,8 @@ def get_all_albums(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                     "license_version": r["license_version"],
                     "license_url": r["license_url"],
                     "custom_credit_note": r["custom_credit_note"],
+                    "source": r["source"] if "source" in r.keys() else "bandcamp",
+                    "enriched": bool(r["enriched"]) if "enriched" in r.keys() else True,
                 }
             )
         return albums
@@ -366,18 +419,63 @@ def get_all_albums(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
         conn.close()
 
 
-def export_catalog_json(db_path: Optional[str] = None, data_dir: Optional[str] = None) -> int:
-    """Export all indexed albums in SQLite to minified data/catalog.json."""
-    albums = get_all_albums(db_path)
-    payload = json.dumps(albums, ensure_ascii=False, separators=(",", ":"))
-    for out_path in get_catalog_paths(data_dir):
+def export_catalog_json(
+    db_path: Optional[str] = None,
+    data_dir: Optional[str] = None,
+    chunk_size: int = CATALOG_CHUNK_SIZE,
+) -> int:
+    """
+    Export all playable albums (embed_id != '') to chunked JSON files
+    (catalog_001.json, ...) + catalog_manifest.json, and catalog.json when <= chunk_size.
+    """
+    playable = [a for a in get_all_albums(db_path) if a.get("embed_id")]
+    effective_chunk = max(1, int(chunk_size or CATALOG_CHUNK_SIZE))
+    chunks: List[Tuple[str, str]] = []
+    for idx in range(0, len(playable), effective_chunk):
+        part = playable[idx : idx + effective_chunk]
+        name = f"catalog_{(idx // effective_chunk) + 1:03d}.json"
+        chunks.append((name, json.dumps(part, ensure_ascii=False, separators=(",", ":"))))
+
+    manifest_payload = json.dumps(
+        {
+            "total_albums": len(playable),
+            "chunk_size": effective_chunk,
+            "chunks": [name for name, _ in chunks],
+            "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    target_dirs = list({os.path.dirname(p) for p in get_catalog_paths(data_dir)})
+    for out_dir in target_dirs:
         try:
-            with open(out_path, "w", encoding="utf-8") as f:
-                f.write(payload)
+            os.makedirs(out_dir, exist_ok=True)
+            # Remove stale chunk files from previous exports
+            for fname in os.listdir(out_dir):
+                if fname.startswith("catalog_") and fname.endswith(".json") and fname != "catalog_manifest.json":
+                    try:
+                        os.remove(os.path.join(out_dir, fname))
+                    except OSError:
+                        pass
+            with open(os.path.join(out_dir, "catalog_manifest.json"), "w", encoding="utf-8") as mf:
+                mf.write(manifest_payload)
+            for name, content in chunks:
+                with open(os.path.join(out_dir, name), "w", encoding="utf-8") as cf:
+                    cf.write(content)
+            # Keep single-file catalog.json when small; keep it empty placeholder if multi-chunk
+            single_path = os.path.join(out_dir, "catalog.json")
+            if len(playable) <= effective_chunk:
+                single_content = chunks[0][1] if chunks else "[]"
+            else:
+                single_content = "[]"
+            with open(single_path, "w", encoding="utf-8") as sf:
+                sf.write(single_content)
         except OSError as exc:
-            logger.warning("Could not write catalog to %s: %s", out_path, exc)
-    logger.info("Exported %d albums to minified catalog.json", len(albums))
-    return len(albums)
+            logger.warning("Could not write catalog files to %s: %s", out_dir, exc)
+
+    logger.info("Exported %d albums across %d chunk(s)", len(playable), len(chunks))
+    return len(playable)
 
 
 def push_catalog_to_github(
@@ -400,18 +498,88 @@ def push_catalog_to_github(
     if not cat_file:
         export_catalog_json(data_dir=data_dir)
         cat_file = catalog_paths[0]
+    out_dir = os.path.dirname(cat_file)
+    manifest_file = os.path.join(out_dir, "catalog_manifest.json")
 
-    with open(cat_file, "rb") as f:
-        raw_bytes = f.read()
-    encoded_content = base64.b64encode(raw_bytes).decode("ascii")
-
-    api_url = f"https://api.github.com/repos/{repo}/contents/data/catalog.json"
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "open-camp-scraper",
     }
+
+    # Multi-chunk push via Git Data API (single atomic commit)
+    if os.path.exists(manifest_file):
+        try:
+            with open(manifest_file, "r", encoding="utf-8") as mf:
+                manifest_data = json.load(mf)
+            chunk_names = manifest_data.get("chunks") or []
+            if len(chunk_names) > 1:
+                files_to_push = ["catalog_manifest.json", "catalog.json", *chunk_names]
+                ref_resp = requests.get(f"https://api.github.com/repos/{repo}/git/ref/heads/main", headers=headers, timeout=20)
+                if ref_resp.status_code != 200:
+                    return {"ok": False, "status": "error", "message": f"GitHub ref GET failed ({ref_resp.status_code})"}
+                base_sha = ref_resp.json()["object"]["sha"]
+                commit_resp = requests.get(f"https://api.github.com/repos/{repo}/git/commits/{base_sha}", headers=headers, timeout=20)
+                base_tree = commit_resp.json()["tree"]["sha"]
+
+                tree_items = []
+                for fname in files_to_push:
+                    fpath = os.path.join(out_dir, fname)
+                    if not os.path.exists(fpath):
+                        continue
+                    with open(fpath, "rb") as ff:
+                        b64 = base64.b64encode(ff.read()).decode("ascii")
+                    blob_resp = requests.post(
+                        f"https://api.github.com/repos/{repo}/git/blobs",
+                        headers=headers,
+                        json={"content": b64, "encoding": "base64"},
+                        timeout=30,
+                    )
+                    if blob_resp.status_code not in (200, 201):
+                        return {"ok": False, "status": "error", "message": f"GitHub blob failed ({blob_resp.status_code})"}
+                    tree_items.append({
+                        "path": f"data/{fname}",
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": blob_resp.json()["sha"],
+                    })
+
+                tree_resp = requests.post(
+                    f"https://api.github.com/repos/{repo}/git/trees",
+                    headers=headers,
+                    json={"base_tree": base_tree, "tree": tree_items},
+                    timeout=30,
+                )
+                new_commit = requests.post(
+                    f"https://api.github.com/repos/{repo}/git/commits",
+                    headers=headers,
+                    json={
+                        "message": f"chore(catalog): update chunked catalog ({datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')})",
+                        "tree": tree_resp.json()["sha"],
+                        "parents": [base_sha],
+                    },
+                    timeout=30,
+                )
+                new_sha = new_commit.json()["sha"]
+                requests.patch(
+                    f"https://api.github.com/repos/{repo}/git/refs/heads/main",
+                    headers=headers,
+                    json={"sha": new_sha},
+                    timeout=20,
+                )
+                msg = f"Pushed {len(chunk_names)} catalog chunks to {repo} ({new_sha[:7]})"
+                logger.info(msg)
+                return {"ok": True, "status": "pushed", "message": msg, "commit": new_sha[:7]}
+        except Exception as exc:
+            logger.error("GitHub chunked push error: %s", exc)
+            return {"ok": False, "status": "error", "message": str(exc)}
+
+    with open(cat_file, "rb") as f:
+        raw_bytes = f.read()
+    encoded_content = base64.b64encode(raw_bytes).decode("ascii")
+
+    api_url = f"https://api.github.com/repos/{repo}/contents/data/catalog.json"
 
     try:
         get_resp = requests.get(api_url, headers=headers, timeout=20)
@@ -593,6 +761,31 @@ def detect_license(
                     return ("CC0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
         except (TypeError, ValueError, KeyError):
             pass
+
+    # 7. DMCA-safe / Royalty-Free declaration in tags, album notes, or publisher bio
+    rf_tag_markers = {
+        "royalty-free",
+        "royalty free",
+        "dmca-safe",
+        "dmca safe",
+        "dmca-free",
+        "dmca free",
+        "copyright-free",
+        "copyright free",
+        "stream-safe",
+        "stream safe",
+    }
+    rf_text_patterns = [
+        r"\broyalty[\s-]+free\b",
+        r"\bdmca[\s-]+(?:safe|free)\b",
+        r"\bcopyright[\s-]+free\b",
+        r"\bstream[\s-]+safe\b",
+        r"\bsafe\s+for\s+(?:twitch|youtube|streaming|content\s+creators)\b",
+    ]
+    publisher_obj = ld_json.get("publisher") if isinstance(ld_json.get("publisher"), dict) else {}
+    combined_desc = f"{desc_lower}\n{str(publisher_obj.get('description') or '').lower()}"
+    if (tags_lower & rf_tag_markers) or any(re.search(p, combined_desc) for p in rf_text_patterns):
+        return ("Royalty-Free", "1.0", "")
 
     return None
 
@@ -867,6 +1060,8 @@ class BandcampScraper:
     def _normalize_license_name(lic: str) -> str:
         """Normalize license variants (e.g. 'cc-by', 'CC-BY-SA', 'cc0') to canonical format."""
         s = lic.strip().upper()
+        if s in ("ROYALTY-FREE", "ROYALTY FREE", "DMCA-SAFE", "DMCA SAFE"):
+            return "Royalty-Free"
         if s == "CC 0":
             return "CC0"
         if s.startswith("CC-"):
@@ -1061,6 +1256,55 @@ class BandcampScraper:
         finally:
             conn.close()
 
+    def get_seen_mbid(self, mbid: str) -> Optional[Dict[str, Any]]:
+        """Return cached MusicBrainz release metadata if already checked."""
+        if not mbid:
+            return None
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT status, album_url, tags_json FROM seen_mbids WHERE mbid = ?",
+                (mbid,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                tags = json.loads(row[2] or "[]")
+            except Exception:
+                tags = []
+            return {
+                "status": row[0],
+                "album_url": row[1] or "",
+                "tags": [str(t).strip().lower() for t in tags if t],
+            }
+        finally:
+            conn.close()
+
+    def mark_mbid_seen(
+        self,
+        mbid: str,
+        status: str,
+        album_url: str = "",
+        tags: Optional[Set[str]] = None,
+    ) -> None:
+        """Persist a checked MusicBrainz release MBID so future runs skip /ws/2/release/ calls."""
+        if not mbid:
+            return
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        tags_json = json.dumps(sorted(tags)) if tags else "[]"
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO seen_mbids (mbid, status, album_url, tags_json, checked_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (mbid, status, album_url, tags_json, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def get_album_from_db(self, album_url: str) -> Optional[Dict[str, Any]]:
         norm = normalize_bandcamp_url(album_url)
         conn = sqlite3.connect(self.db_path)
@@ -1108,17 +1352,23 @@ class BandcampScraper:
         finally:
             conn.close()
 
-    def _save_album(self, album: Dict[str, Any]) -> None:
+    def _save_album(self, album: Dict[str, Any], source: Optional[str] = None, enriched: int = 1) -> None:
         conn = sqlite3.connect(self.db_path)
         try:
             with conn:
+                existing = conn.execute(
+                    "SELECT source FROM albums WHERE album_url = ?",
+                    (album["album_url"],),
+                ).fetchone()
+                resolved_source = (existing[0] if existing and existing[0] else None) or source or album.get("source") or "bandcamp"
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO albums (
                         album_url, title, artist, embed_id, cover_url, tags,
                         minimum_price, release_date, scraped_at, tracks,
-                        license_type, license_version, license_url, custom_credit_note
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        license_type, license_version, license_url, custom_credit_note,
+                        source, enriched
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         album["album_url"],
@@ -1135,6 +1385,8 @@ class BandcampScraper:
                         album["license_version"],
                         album["license_url"],
                         album["custom_credit_note"],
+                        resolved_source,
+                        int(enriched),
                     ),
                 )
                 conn.execute(
@@ -1208,6 +1460,7 @@ class BandcampScraper:
         force: bool = False,
         tag_filter: Optional[Set[str]] = None,
         extra_tags: Optional[Set[str]] = None,
+        source: str = "bandcamp",
     ) -> Optional[Dict[str, Any]]:
         """Evaluate a single Bandcamp album/track URL, saving to SQLite if it matches target CC licenses (and optional tag_filter)."""
         norm_url = normalize_bandcamp_url(url)
@@ -1252,7 +1505,7 @@ class BandcampScraper:
                 )
                 return None
 
-        self._save_album(album)
+        self._save_album(album, source=source, enriched=1)
         self.saved_count += 1
         self._emit_progress(
             f"Saved [{album['license_type']}] {album['artist']} — {album['title']} (${album['minimum_price']:.2f})"
@@ -1793,8 +2046,9 @@ class BandcampScraper:
                         INSERT OR IGNORE INTO albums (
                             album_url, title, artist, embed_id, cover_url, tags,
                             minimum_price, release_date, scraped_at, tracks,
-                            license_type, license_version, license_url, custom_credit_note
-                        ) VALUES (?, ?, ?, ?, '', ?, 0.0, '', ?, ?, ?, ?, ?, '')
+                            license_type, license_version, license_url, custom_credit_note,
+                            source, enriched
+                        ) VALUES (?, ?, ?, ?, '', ?, 0.0, '', ?, ?, ?, ?, ?, '', 'cc-bc', 0)
                         """,
                         (
                             album_url,
@@ -1823,6 +2077,37 @@ class BandcampScraper:
 
         self._emit_progress(f"Seeded {inserted} new albums from handeyeco/cc-bc.")
         return inserted
+
+    def enrich_missing_metadata(self, limit: Optional[int] = None) -> int:
+        """
+        Find albums in SQLite missing cover_url or release_date (e.g. seeded from cc-bc)
+        and fill in their full metadata (cover_url, tracklist, durations, price, release_date)
+        by scraping their Bandcamp pages with stealth mode.
+        """
+        self.current_focus = "enrich:cc-bc"
+        self._emit_progress("Scanning SQLite for unenriched albums (enriched = 0)...")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            query = "SELECT album_url FROM albums WHERE enriched = 0 ORDER BY scraped_at DESC"
+            params: Tuple[Any, ...] = ()
+            if limit is not None:
+                query += " LIMIT ?"
+                params = (int(limit),)
+            rows = conn.execute(query, params).fetchall()
+        finally:
+            conn.close()
+
+        urls = [r[0] for r in rows if r and r[0]]
+        self._emit_progress(f"Found {len(urls)} unenriched albums to scrape from Bandcamp.")
+        enriched = 0
+        for url in urls:
+            if self.should_stop():
+                break
+            saved = self.process_release_url(url, force=True)
+            if saved:
+                enriched += 1
+        self._emit_progress(f"Enriched {enriched} albums with full Bandcamp metadata.")
+        return enriched
 
     @staticmethod
     def _resolve_musicbrainz_api_key(api_key: Optional[str] = None) -> Optional[str]:
@@ -1971,6 +2256,27 @@ class BandcampScraper:
                 release_queues.append(mbids)
                 self._emit_progress(f"Found {len(mbids)} MusicBrainz releases for {cc_url}")
 
+        if ("Royalty-Free" in active_licenses or not self.target_licenses) and not self.should_stop():
+            rf_resp = self._mb_get(
+                "https://musicbrainz.org/ws/2/release",
+                params={
+                    "query": 'tag:"royalty-free" OR tag:"no copyright" OR tag:"dmca free" OR tag:"dmca-safe" OR tag:"copyright free"',
+                    "limit": 100,
+                    "fmt": "json",
+                },
+                headers=mb_headers,
+            )
+            if rf_resp and rf_resp.status_code == 200:
+                rf_mbids: List[str] = []
+                for rel in (rf_resp.json().get("releases") or []):
+                    rel_id = rel.get("id")
+                    if rel_id and rel_id not in seen_mbids:
+                        seen_mbids.add(rel_id)
+                        rf_mbids.append(rel_id)
+                if rf_mbids:
+                    release_queues.append(rf_mbids)
+                    self._emit_progress(f"Found {len(rf_mbids)} MusicBrainz releases for royalty-free/DMCA-safe tags")
+
         # Also check existing catalog.json URLs so items already in DB or JSON don't count toward max_scans
         catalog_urls: Set[str] = set()
         catalog_path = os.path.join(REPO_DATA_DIR, "catalog.json")
@@ -2000,6 +2306,35 @@ class BandcampScraper:
                 release_mbid = queue[indices[q_idx]]
                 indices[q_idx] += 1
 
+                cached_mbid = self.get_seen_mbid(release_mbid)
+                if cached_mbid is not None:
+                    cached_url = cached_mbid["album_url"]
+                    cached_tags = set(cached_mbid["tags"])
+                    if cached_mbid["status"] == "tag_mismatch" and cached_url:
+                        if tag_filter and not (tag_filter & cached_tags):
+                            self.skipped_seen_count += 1
+                            continue
+                        if self.is_url_seen(cached_url) or cached_url in catalog_urls:
+                            self.mark_mbid_seen(release_mbid, "already_seen", cached_url, cached_tags)
+                            self.skipped_seen_count += 1
+                            continue
+                        scanned += 1
+                        saved = self.process_release_url(
+                            cached_url,
+                            tag_filter=tag_filter or None,
+                            extra_tags=cached_tags,
+                            source="musicbrainz",
+                        )
+                        if saved:
+                            self.mark_mbid_seen(release_mbid, "saved", cached_url, cached_tags)
+                            inserted += 1
+                        else:
+                            new_status = "skipped" if self.is_url_seen(cached_url) else "tag_mismatch"
+                            self.mark_mbid_seen(release_mbid, new_status, cached_url, cached_tags)
+                        continue
+                    self.skipped_seen_count += 1
+                    continue
+
                 release_detail_resp = self._mb_get(
                     f"https://musicbrainz.org/ws/2/release/{release_mbid}",
                     params={"inc": "url-rels+tags", "fmt": "json"},
@@ -2009,6 +2344,12 @@ class BandcampScraper:
                     continue
                 release_detail = release_detail_resp.json()
 
+                mb_tags = {
+                    (t.get("name") or "").strip().lower()
+                    for t in (release_detail.get("tags") or [])
+                    if t.get("name")
+                }
+
                 bc_urls = [
                     (r_obj.get("url") or {}).get("resource") or ""
                     for r_obj in (release_detail.get("relations") or [])
@@ -2016,27 +2357,28 @@ class BandcampScraper:
                     or ".bandcamp.com/track/" in ((r_obj.get("url") or {}).get("resource") or "")
                 ]
                 if not bc_urls:
+                    self.mark_mbid_seen(release_mbid, "no_bandcamp", tags=mb_tags)
                     continue
 
                 album_url = normalize_bandcamp_url(bc_urls[0])
                 if not album_url or self.is_url_seen(album_url) or album_url in catalog_urls:
+                    self.mark_mbid_seen(release_mbid, "already_seen", album_url or "", mb_tags)
                     self.skipped_seen_count += 1
                     continue
-
-                mb_tags = {
-                    (t.get("name") or "").strip().lower()
-                    for t in (release_detail.get("tags") or [])
-                    if t.get("name")
-                }
 
                 scanned += 1
                 saved = self.process_release_url(
                     album_url,
                     tag_filter=tag_filter or None,
                     extra_tags=mb_tags,
+                    source="musicbrainz",
                 )
                 if saved:
+                    self.mark_mbid_seen(release_mbid, "saved", album_url, mb_tags)
                     inserted += 1
+                else:
+                    status = "skipped" if self.is_url_seen(album_url) else "tag_mismatch"
+                    self.mark_mbid_seen(release_mbid, status, album_url, mb_tags)
 
             if not progressed:
                 break
@@ -2094,7 +2436,12 @@ def main() -> int:
     parser.add_argument(
         "--seed-ccbc",
         action="store_true",
-        help="Preload opencamp.db from the handeyeco/cc-bc GitHub dataset",
+        help="Preload opencamp.db from the handeyeco/cc-bc GitHub dataset (no limit unless --limit is passed)",
+    )
+    parser.add_argument(
+        "--enrich-ccbc",
+        action="store_true",
+        help="Scrape Bandcamp pages for cc-bc/un-enriched albums missing cover art or release date",
     )
     parser.add_argument(
         "--seed-musicbrainz",
@@ -2141,15 +2488,18 @@ def main() -> int:
     try:
         # Handle seed operations
         if args.seed_ccbc:
-            # cc-bc can use priority_tags for filtering
+            # Full ingestion by default when --limit is omitted (args.limit is None)
             seed_tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
-            scraper.seed_from_ccbc(limit=limit, priority_tags=seed_tags)
+            scraper.seed_from_ccbc(limit=args.limit, priority_tags=seed_tags)
+
+        if args.enrich_ccbc:
+            scraper.enrich_missing_metadata(limit=limit)
         
         if args.seed_musicbrainz:
             seed_tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
             scraper.seed_from_musicbrainz(limit=limit, tags=seed_tags, max_scans=args.max_scans)
         
-        if not args.seed_ccbc and not args.seed_musicbrainz:
+        if not args.seed_ccbc and not args.enrich_ccbc and not args.seed_musicbrainz:
             if args.url:
                 scraper.current_focus = f"url:{args.url}"
                 scraper.process_release_url(args.url, force=True)

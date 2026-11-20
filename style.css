@@ -1498,3 +1498,90 @@ textarea::placeholder {
   }
 }
 
+/* Studio Scheduled Jobs */
+.studio-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.studio-card-header h3 {
+  margin: 0;
+}
+
+.studio-jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.studio-job-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.studio-job-row.is-paused {
+  opacity: 0.72;
+}
+
+.studio-job-info {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.studio-job-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+}
+
+.studio-job-badge {
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+  color: var(--muted);
+}
+
+.studio-job-state {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.studio-job-state.is-on {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.studio-job-meta {
+  margin-top: 0.2rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.studio-job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.studio-job-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+

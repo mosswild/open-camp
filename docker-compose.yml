@@ -1,0 +1,23 @@
+services:
+  open-camp:
+    image: open-camp:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: open-camp
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+      - PORT=${PORT:-8080}
+      - DATA_DIR=/config/data
+      - PYBANDCAMP_TRANSPORT=curl_cffi
+      - GITHUB_REPO=${GITHUB_REPO:-mosswild/open-camp}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - BANDCAMP_IDENTITY=${BANDCAMP_IDENTITY:-}
+      - MUSICBRAINZ_API_KEY=${MUSICBRAINZ_API_KEY:-}
+    volumes:
+      - ./config:/config

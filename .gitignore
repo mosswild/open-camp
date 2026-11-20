@@ -10,12 +10,16 @@ __pycache__/
 .env
 config/
 
-# Local SQLite database files
+# Local SQLite database & personal scraper config
 data/opencamp.db
 data/opencamp.db-journal
 data/opencamp.db-wal
 data/opencamp.db-shm
+data/scraper_config.json
 *.db
+
+# Local experiments
+experiments/
 
 # OS metadata
 .DS_Store

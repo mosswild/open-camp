@@ -444,8 +444,8 @@ class TestScraperUnit(unittest.TestCase):
         rounds = [
             {
                 "ccbc_urls": [
-                    {"url": "https://ccbc1.bandcamp.com/album/one", "title": "CCBC One", "artist": "CCBC Artist", "license": 1, "tags": [10]},
-                    {"url": "https://shared.bandcamp.com/album/overlap", "title": "Shared Album", "artist": "Shared Artist", "license": 1, "tags": [10]},
+                    {"url": "https://ccbc1.bandcamp.com/album/one", "title": "CCBC One", "artist": "CCBC Artist", "license": 1, "tags": [10], "bc_id": 9001},
+                    {"url": "https://shared.bandcamp.com/album/overlap", "title": "Shared Album", "artist": "Shared Artist", "license": 1, "tags": [10], "bc_id": 9002},
                 ],
                 "expected_ccbc_inserted": 2,
                 "mb_zero_rels": [{"release": {"id": "mb-shared"}}, {"release": {"id": "mb-new-1"}}],
@@ -485,8 +485,8 @@ class TestScraperUnit(unittest.TestCase):
             },
             {
                 "ccbc_urls": [
-                    {"url": "https://ccbc1.bandcamp.com/album/one", "title": "CCBC One", "artist": "CCBC Artist", "license": 1, "tags": [10]},
-                    {"url": "https://ccbc2.bandcamp.com/album/two", "title": "CCBC Two", "artist": "CCBC Artist 2", "license": 1, "tags": [10]},
+                    {"url": "https://ccbc1.bandcamp.com/album/one", "title": "CCBC One", "artist": "CCBC Artist", "license": 1, "tags": [10], "bc_id": 9001},
+                    {"url": "https://ccbc2.bandcamp.com/album/two", "title": "CCBC Two", "artist": "CCBC Artist 2", "license": 1, "tags": [10], "bc_id": 9003},
                 ],
                 "expected_ccbc_inserted": 1,
                 "mb_zero_rels": [{"release": {"id": "mb-new-1"}}, {"release": {"id": "mb-new-3"}}],
@@ -609,6 +609,231 @@ class TestScraperUnit(unittest.TestCase):
         with open(os.path.join(self.repo_data, "catalog.json"), "r", encoding="utf-8") as cf:
             cat_rows = json.load(cf)
         self.assertEqual(len(cat_rows), 8)
+
+    def test_enrich_missing_metadata_updates_ccbc_rows_only(self):
+        s = sc.BandcampScraper(db_path=self.db_path, delay=0.2, target_licenses=["CC BY"])
+        # 1. Seed 1 unenriched row via cc-bc (cover_url='', release_date='')
+        licenses_payload = [{"bc_id": 1, "name": "by", "url": "https://creativecommons.org/licenses/by/4.0/"}]
+        tags_payload = [{"tag_id": 10, "name": "folk"}]
+        urls_payload = [
+            {"url": "https://ccbc-enrich.bandcamp.com/album/raw", "title": "Raw Title", "artist": "Raw Artist", "license": 1, "tags": [10]},
+        ]
+
+        def fake_ccbc_get(url, timeout=30):
+            r = MagicMock(status_code=200)
+            if url.endswith("licenses.json"):
+                r.json.return_value = licenses_payload
+            elif url.endswith("tags.json"):
+                r.json.return_value = tags_payload
+            elif url.endswith("urls.json"):
+                r.json.return_value = urls_payload
+            return r
+
+        with patch.object(s.session, "get", side_effect=fake_ccbc_get):
+            self.assertEqual(s.seed_from_ccbc(limit=None), 1)
+
+        raw_alb = sc.get_all_albums(self.db_path)[0]
+        self.assertEqual(raw_alb["source"], "cc-bc")
+        self.assertFalse(raw_alb["enriched"])
+
+        # 2. Enrich missing metadata from Bandcamp HTML
+        enriched_html = _make_bandcamp_html(
+            title="Enriched Title",
+            artist="Enriched Artist",
+            license_url="https://creativecommons.org/licenses/by/4.0/",
+            tags=["folk"],
+            embed_id="7777",
+        )
+        with patch.object(s, "fetch_with_stealth", return_value=MagicMock(status_code=200, text=enriched_html)), \
+             patch("scraper.time.sleep"):
+            enriched_count = s.enrich_missing_metadata(limit=10)
+            second_count = s.enrich_missing_metadata(limit=10)
+
+        self.assertEqual(enriched_count, 1)
+        self.assertEqual(second_count, 0)
+        alb = sc.get_all_albums(self.db_path)[0]
+        self.assertEqual(alb["title"], "Enriched Title")
+        self.assertEqual(alb["source"], "cc-bc")
+        self.assertTrue(alb["enriched"])
+        self.assertTrue(alb["cover_url"])
+        self.assertEqual(alb["tracks"][0]["duration"], 120.0)
+
+    def test_chunked_export_and_bootstrap_roundtrip(self):
+        s = sc.BandcampScraper(db_path=self.db_path, delay=0.2)
+        for i in range(5):
+            s._save_album({
+                "album_url": f"https://chunk{i}.bandcamp.com/album/a{i}",
+                "title": f"Album {i}",
+                "artist": f"Artist {i}",
+                "embed_id": str(1000 + i),
+                "cover_url": "",
+                "tags": ["folk"],
+                "minimum_price": 0.0,
+                "release_date": "",
+                "scraped_at": f"2026-11-15T19:00:0{i}Z",
+                "tracks": [{"title": f"Track {i}", "track_url": f"https://chunk{i}.bandcamp.com/album/a{i}", "duration": 0.0}],
+                "license_type": "CC BY",
+                "license_version": "4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "custom_credit_note": "",
+            })
+        # Unplayable row (no embed_id) should be excluded from export
+        s._save_album({
+            "album_url": "https://noembed.bandcamp.com/album/skip",
+            "title": "No Embed",
+            "artist": "Skip",
+            "embed_id": "",
+            "cover_url": "",
+            "tags": [],
+            "minimum_price": 0.0,
+            "release_date": "",
+            "scraped_at": "2026-11-15T19:00:09Z",
+            "tracks": [],
+            "license_type": "CC0",
+            "license_version": "1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "custom_credit_note": "",
+        })
+
+        exported = sc.export_catalog_json(db_path=self.db_path, data_dir=self.repo_data, chunk_size=2)
+        self.assertEqual(exported, 5)
+        with open(os.path.join(self.repo_data, "catalog_manifest.json"), "r", encoding="utf-8") as mf:
+            manifest = json.load(mf)
+        self.assertEqual(manifest["total_albums"], 5)
+        self.assertEqual(manifest["chunks"], ["catalog_001.json", "catalog_002.json", "catalog_003.json"])
+
+        self._bootstrap_patch.stop()
+        try:
+            fresh_db = os.path.join(self.tmpdir.name, "fresh_chunked.db")
+            sc.init_db(fresh_db)
+            bootstrapped = sc.get_all_albums(fresh_db)
+        finally:
+            self._bootstrap_patch.start()
+        self.assertEqual(len(bootstrapped), 5)
+
+    def test_seed_from_musicbrainz_caches_seen_mbids_across_runs(self):
+        s = sc.BandcampScraper(db_path=self.db_path, delay=0.2, target_licenses=["CC BY"])
+        release_calls = []
+
+        def fake_mb_get(url, params=None, headers=None, timeout=15):
+            resp = MagicMock()
+            resp.status_code = 200
+            if url.endswith("/ws/2/url"):
+                res_url = (params or {}).get("resource", "")
+                if res_url == "https://creativecommons.org/licenses/by/4.0/":
+                    resp.json.return_value = {
+                        "relations": [
+                            {"release": {"id": "mbid-nobc"}},
+                            {"release": {"id": "mbid-ambient"}},
+                            {"release": {"id": "mbid-folk"}},
+                        ]
+                    }
+                else:
+                    resp.json.return_value = {"relations": []}
+                return resp
+
+            mbid = url.rsplit("/", 1)[-1]
+            release_calls.append(mbid)
+            if mbid == "mbid-nobc":
+                resp.json.return_value = {"relations": [], "tags": []}
+            elif mbid == "mbid-ambient":
+                resp.json.return_value = {
+                    "relations": [{"url": {"resource": "https://amb.bandcamp.com/album/drone"}}],
+                    "tags": [{"name": "ambient"}],
+                }
+            else:
+                resp.json.return_value = {
+                    "relations": [{"url": {"resource": "https://flk.bandcamp.com/album/acoustic"}}],
+                    "tags": [{"name": "folk"}],
+                }
+            return resp
+
+        amb_html = _make_bandcamp_html(
+            title="Drone",
+            artist="Amb",
+            license_url="https://creativecommons.org/licenses/by/4.0/",
+            tags=["ambient"],
+            embed_id="501",
+        )
+        flk_html = _make_bandcamp_html(
+            title="Acoustic",
+            artist="Flk",
+            license_url="https://creativecommons.org/licenses/by/4.0/",
+            tags=["folk"],
+            embed_id="502",
+        )
+
+        def fake_fetch(url):
+            return MagicMock(status_code=200, text=amb_html if "amb.bandcamp.com" in url else flk_html)
+
+        # Run 1: filter=folk -> mbid-nobc (no_bandcamp), mbid-ambient (tag_mismatch), mbid-folk (saved)
+        with patch.object(s, "_mb_get", side_effect=fake_mb_get), \
+             patch.object(s, "fetch_with_stealth", side_effect=fake_fetch), \
+             patch("scraper.time.sleep"):
+            inserted1 = s.seed_from_musicbrainz(limit=10, tags=["folk"])
+        self.assertEqual(inserted1, 1)
+        self.assertEqual(release_calls, ["mbid-nobc", "mbid-ambient", "mbid-folk"])
+
+        # Run 2: zero /ws/2/release/ calls because all 3 MBIDs are cached in seen_mbids
+        release_calls.clear()
+        with patch.object(s, "_mb_get", side_effect=fake_mb_get), \
+             patch("scraper.time.sleep"):
+            inserted2 = s.seed_from_musicbrainz(limit=10, tags=["folk"])
+        self.assertEqual(inserted2, 0)
+        self.assertEqual(release_calls, [])
+
+        by_url = {a["album_url"]: a for a in sc.get_all_albums(self.db_path)}
+        self.assertEqual(by_url["https://flk.bandcamp.com/album/acoustic"]["source"], "musicbrainz")
+
+    def test_detect_license_royalty_free_and_dmca_safe(self):
+        soup = BeautifulSoup("<html></html>", "html.parser")
+        self.assertEqual(
+            sc.detect_license(soup, {}, ["dmca-safe", "lofi"], ""),
+            ("Royalty-Free", "1.0", ""),
+        )
+        self.assertEqual(
+            sc.detect_license(
+                soup,
+                {"publisher": {"description": "100% copyright-free music safe for Twitch and YouTube."}},
+                ["chill"],
+                "",
+            ),
+            ("Royalty-Free", "1.0", ""),
+        )
+        self.assertIsNone(sc.detect_license(soup, {}, ["electronic"], "All rights reserved."))
+
+    def test_seed_from_musicbrainz_queries_royalty_free_tags(self):
+        s = sc.BandcampScraper(db_path=self.db_path, delay=0.2, target_licenses=["Royalty-Free"])
+
+        def fake_mb_get(url, params=None, headers=None, timeout=15):
+            resp = MagicMock()
+            resp.status_code = 200
+            if url.endswith("/ws/2/release"):
+                resp.json.return_value = {"releases": [{"id": "rf-mbid-1"}]}
+                return resp
+            resp.json.return_value = {
+                "relations": [{"url": {"resource": "https://rfband.bandcamp.com/album/stream-safe"}}],
+                "tags": [{"name": "royalty-free"}],
+            }
+            return resp
+
+        rf_html = _make_bandcamp_html(
+            title="Stream Safe",
+            artist="RF Band",
+            license_url="",
+            tags=["royalty-free"],
+            embed_id="601",
+        )
+        # _make_bandcamp_html defaults to CC BY if license_url="", so let's ensure no CC link in HTML:
+        rf_html = rf_html.replace("https://creativecommons.org/licenses/by/4.0/", "")
+
+        with patch.object(s, "_mb_get", side_effect=fake_mb_get), \
+             patch.object(s, "fetch_with_stealth", return_value=MagicMock(status_code=200, text=rf_html)), \
+             patch("scraper.time.sleep"):
+            inserted = s.seed_from_musicbrainz(limit=5)
+        self.assertEqual(inserted, 1)
+        by_url = {a["album_url"]: a for a in sc.get_all_albums(self.db_path)}
+        self.assertEqual(by_url["https://rfband.bandcamp.com/album/stream-safe"]["license_type"], "Royalty-Free")
 
 
 if __name__ == "__main__":

@@ -10,9 +10,9 @@
   };
 
   const PRESETS = {
-    vlog: ["CC0", "CC BY", "CC BY-NC"],
-    monetize: ["CC0", "CC BY"],
-    all: ["CC0", "CC BY", "CC BY-NC", "CC BY-SA", "CC BY-ND", "CC BY-NC-SA", "CC BY-NC-ND"],
+    vlog: ["CC0", "CC BY", "CC BY-NC", "Royalty-Free"],
+    monetize: ["CC0", "CC BY", "Royalty-Free"],
+    all: ["CC0", "CC BY", "CC BY-NC", "CC BY-SA", "CC BY-ND", "CC BY-NC-SA", "CC BY-NC-ND", "Royalty-Free"],
   };
 
   const LICENSE_RANK = {
@@ -23,6 +23,7 @@
     "CC BY-NC": 5,
     "CC BY-NC-SA": 6,
     "CC BY-NC-ND": 7,
+    "Royalty-Free": 8,
   };
 
   const BATCH_SIZE = 48;
@@ -123,6 +124,25 @@
     clearHiddenBtn: $("clearHiddenBtn"),
     scraperPublicNotice: $("scraperPublicNotice"),
     scraperStudioControls: $("scraperStudioControls"),
+    studioUrlInput: $("studioUrlInput"),
+    studioIndexUrlBtn: $("studioIndexUrlBtn"),
+    studioImportPlBtn: $("studioImportPlBtn"),
+    studioAddJobBtn: $("studioAddJobBtn"),
+    studioJobsList: $("studioJobsList"),
+    studioJobForm: $("studioJobForm"),
+    studioJobIdInput: $("studioJobIdInput"),
+    studioJobNameInput: $("studioJobNameInput"),
+    studioJobSourceSelect: $("studioJobSourceSelect"),
+    studioJobTagsInput: $("studioJobTagsInput"),
+    studioJobLimitInput: $("studioJobLimitInput"),
+    studioJobIntervalInput: $("studioJobIntervalInput"),
+    studioJobTimeInput: $("studioJobTimeInput"),
+    studioJobEnabledToggle: $("studioJobEnabledToggle"),
+    studioJobAutoPushToggle: $("studioJobAutoPushToggle"),
+    studioJobCancelBtn: $("studioJobCancelBtn"),
+    studioStopBtn: $("studioStopBtn"),
+    studioPushBtn: $("studioPushBtn"),
+    studioStatusText: $("studioStatusText"),
     toast: $("toast"),
   };
 
@@ -1017,6 +1037,130 @@
     applyFilters({ syncHash: false });
   }
 
+  // --- Studio Mode Helpers ---
+  const SOURCE_LABELS = {
+    musicbrainz: "MusicBrainz CC",
+    ccbc: "cc-bc Dataset (Full)",
+    enrich: "Enrich Missing (cc-bc)",
+    tags: "Bandcamp Tags",
+  };
+  let studioJobsCache = [];
+  let studioStatusRunning = false;
+
+  async function loadStudioConfigAndStatus() {
+    if (!state.studioMode) return;
+    try {
+      const [jobsRes, stRes] = await Promise.all([
+        fetch("./api/scraper/jobs"),
+        fetch("./api/scraper/status"),
+      ]);
+      if (jobsRes.ok) {
+        const data = await jobsRes.json();
+        studioJobsCache = Array.isArray(data.jobs) ? data.jobs : [];
+        renderStudioJobs();
+      }
+      if (stRes.ok) {
+        renderStudioStatus(await stRes.json());
+      }
+    } catch {
+      // Ignore transient studio poll errors
+    }
+  }
+
+  function openStudioJobForm(job = null) {
+    els.studioJobIdInput.value = job ? job.id : "";
+    els.studioJobNameInput.value = job ? (job.name || "") : "";
+    els.studioJobSourceSelect.value = job ? (job.source || "musicbrainz") : "musicbrainz";
+    els.studioJobTagsInput.value = job ? (job.tags || []).join(", ") : "";
+    els.studioJobLimitInput.value = job ? (job.limit ?? 50) : 50;
+    els.studioJobIntervalInput.value = job ? (job.interval_hours ?? 24) : 24;
+    els.studioJobTimeInput.value = job ? (job.schedule_time || "03:00") : "03:00";
+    els.studioJobEnabledToggle.checked = job ? Boolean(job.enabled) : true;
+    els.studioJobAutoPushToggle.checked = job ? Boolean(job.auto_push_github) : false;
+    els.studioJobForm.hidden = false;
+    els.studioJobNameInput.focus();
+  }
+
+  function renderStudioJobs() {
+    if (!els.studioJobsList) return;
+    if (studioJobsCache.length === 0) {
+      els.studioJobsList.innerHTML = `<p class="muted small-text">No scraper jobs configured. Click "+ New Job" to add one.</p>`;
+      return;
+    }
+    els.studioJobsList.innerHTML = studioJobsCache
+      .map((job) => {
+        const srcLabel = SOURCE_LABELS[job.source] || job.source;
+        const tagsStr = (job.tags || []).length ? `tags: ${escapeHtml(job.tags.join(", "))}` : "all tags";
+        const limitStr = Number(job.limit) === 0 ? "unlimited" : `limit ${job.limit}`;
+        const schedStr = job.enabled
+          ? `every ${job.interval_hours || 24}h @ ${escapeHtml(job.schedule_time || "03:00")} UTC`
+          : "paused";
+        const extra = [];
+        if (job.auto_push_github) extra.push("auto-push");
+        if (job.next_run_at && job.enabled) extra.push(`next ${escapeHtml(job.next_run_at)}`);
+        else if (job.last_run_at) extra.push(`last ${escapeHtml(job.last_run_at)}`);
+        return `
+          <div class="studio-job-row ${job.enabled ? "" : "is-paused"}" data-job-id="${escapeHtml(job.id)}">
+            <div class="studio-job-info">
+              <div class="studio-job-title">
+                <strong>${escapeHtml(job.name || "Unnamed Job")}</strong>
+                <span class="studio-job-badge">${escapeHtml(srcLabel)}</span>
+                <span class="studio-job-state ${job.enabled ? "is-on" : ""}">${job.enabled ? "Enabled" : "Paused"}</span>
+              </div>
+              <div class="studio-job-meta">${tagsStr} · ${limitStr} · ${schedStr}${extra.length ? " · " + extra.join(" · ") : ""}</div>
+            </div>
+            <div class="studio-job-actions">
+              <button type="button" class="btn btn-xs btn-primary" data-job-action="run" data-job-id="${escapeHtml(job.id)}" ${studioStatusRunning ? "disabled" : ""}>▶ Run</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-job-action="toggle" data-job-id="${escapeHtml(job.id)}">${job.enabled ? "Pause" : "Enable"}</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-job-action="edit" data-job-id="${escapeHtml(job.id)}">Edit</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-job-action="delete" data-job-id="${escapeHtml(job.id)}">Delete</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderStudioStatus(st) {
+    const running = Boolean(st.running);
+    if (studioStatusRunning !== running) {
+      studioStatusRunning = running;
+      renderStudioJobs();
+    }
+    els.studioStopBtn.disabled = !running;
+    const parts = [
+      running ? `Running (${st.current_focus || "scrape"})` : "Idle",
+      `evaluated=${st.evaluated_count || 0}`,
+      `saved=${st.saved_count || 0}`,
+    ];
+    if (st.recent_log) parts.push(st.recent_log);
+    if (!running && st.next_run_at) parts.push(`next=${st.next_run_at}`);
+    els.studioStatusText.textContent = parts.join(" · ");
+    if (running) {
+      clearTimeout(renderStudioStatus._timer);
+      renderStudioStatus._timer = setTimeout(async () => {
+        try {
+          const r = await fetch("./api/scraper/status");
+          if (r.ok) {
+            const nextSt = await r.json();
+            renderStudioStatus(nextSt);
+            if (!nextSt.running) {
+              loadStudioConfigAndStatus();
+              const catRes = await fetch("./api/catalog");
+              if (catRes.ok) {
+                state.catalog = await catRes.json();
+                renderPopularTags();
+                applyFilters({ syncHash: false });
+              }
+            }
+          }
+        } catch {
+          // Ignore poll error
+        }
+      }, 2000);
+    }
+  }
+
   // --- Theme & View Switching ---
   function applyTheme(theme) {
     const resolved = theme === "dark" ? "dark" : "light";
@@ -1368,9 +1512,14 @@
       }
     });
 
+    let searchDebounceTimer = null;
     els.searchInput.addEventListener("input", (e) => {
-      state.filters.q = e.target.value;
-      applyFilters();
+      const val = e.target.value;
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        state.filters.q = val;
+        applyFilters();
+      }, 150);
     });
 
     els.mobileFilterToggle.addEventListener("click", () => {
@@ -1494,7 +1643,133 @@
       els.scraperPublicNotice.hidden = state.studioMode;
       els.scraperStudioControls.hidden = !state.studioMode;
       updateSyncUI();
+      if (state.studioMode) loadStudioConfigAndStatus();
       els.settingsDialog.showModal();
+    });
+
+    els.studioAddJobBtn.addEventListener("click", () => {
+      openStudioJobForm(null);
+    });
+
+    els.studioJobCancelBtn.addEventListener("click", () => {
+      els.studioJobForm.hidden = true;
+    });
+
+    els.studioJobForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const jobId = els.studioJobIdInput.value.trim();
+      const tags = els.studioJobTagsInput.value.split(",").map((s) => s.trim()).filter(Boolean);
+      const payload = {
+        name: els.studioJobNameInput.value.trim() || "Scraper Job",
+        source: els.studioJobSourceSelect.value,
+        tags,
+        limit: Number(els.studioJobLimitInput.value),
+        interval_hours: Number(els.studioJobIntervalInput.value) || 24,
+        schedule_time: els.studioJobTimeInput.value.trim() || "03:00",
+        enabled: els.studioJobEnabledToggle.checked,
+        auto_push_github: els.studioJobAutoPushToggle.checked,
+      };
+      const url = jobId ? `./api/scraper/jobs/${encodeURIComponent(jobId)}` : "./api/scraper/jobs";
+      const method = jobId ? "PUT" : "POST";
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        studioJobsCache = Array.isArray(data.jobs) ? data.jobs : studioJobsCache;
+        els.studioJobForm.hidden = true;
+        renderStudioJobs();
+        showToast(jobId ? "Job updated" : "Job created");
+      } else {
+        showToast("Failed to save job");
+      }
+    });
+
+    els.studioJobsList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-job-action]");
+      if (!btn) return;
+      const action = btn.dataset.jobAction;
+      const jobId = btn.dataset.jobId;
+      const job = studioJobsCache.find((j) => j.id === jobId);
+      if (!job) return;
+
+      if (action === "edit") {
+        openStudioJobForm(job);
+      } else if (action === "run") {
+        const res = await fetch(`./api/scraper/jobs/${encodeURIComponent(jobId)}/run`, { method: "POST" });
+        if (res.ok) {
+          showToast(`Started "${job.name}"`);
+          loadStudioConfigAndStatus();
+        } else {
+          showToast("Scrape already running");
+        }
+      } else if (action === "toggle") {
+        const res = await fetch(`./api/scraper/jobs/${encodeURIComponent(jobId)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...job, enabled: !job.enabled }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          studioJobsCache = Array.isArray(data.jobs) ? data.jobs : studioJobsCache;
+          renderStudioJobs();
+          showToast(job.enabled ? "Job paused" : "Job enabled");
+        }
+      } else if (action === "delete") {
+        const res = await fetch(`./api/scraper/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+        if (res.ok) {
+          const data = await res.json();
+          studioJobsCache = Array.isArray(data.jobs) ? data.jobs : studioJobsCache;
+          renderStudioJobs();
+          showToast("Job deleted");
+        }
+      }
+    });
+
+    els.studioStopBtn.addEventListener("click", async () => {
+      await fetch("./api/scraper/stop", { method: "POST" });
+      showToast("Stopping scrape…");
+    });
+
+    els.studioPushBtn.addEventListener("click", async () => {
+      const res = await fetch("./api/scraper/push", { method: "POST" });
+      const data = await res.json();
+      showToast(data.message || "Push complete");
+    });
+
+    els.studioIndexUrlBtn.addEventListener("click", async () => {
+      const url = els.studioUrlInput.value.trim();
+      if (!url) return;
+      const res = await fetch("./api/scraper/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "url", url }),
+      });
+      showToast(res.ok ? "Indexing URL…" : "Scraper busy");
+      if (res.ok) loadStudioConfigAndStatus();
+    });
+
+    els.studioImportPlBtn.addEventListener("click", async () => {
+      const url = els.studioUrlInput.value.trim();
+      if (!url) return;
+      const res = await fetch("./api/bandcamp/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        showToast(`Imported ${data.cc_imported_count || 0} CC releases to "${data.playlist_name}"`);
+        const plRes = await fetch("./api/playlists");
+        if (plRes.ok) {
+          state.playlists = await plRes.json();
+          savePlaylists();
+        }
+      } else {
+        showToast("Bandcamp playlist import failed");
+      }
     });
 
     for (const themeBtn of document.querySelectorAll(".theme-opt-btn")) {
@@ -1627,13 +1902,50 @@
     }
 
     try {
-      const catalogUrl = state.studioMode ? "./api/catalog" : "./data/catalog.json";
-      const res = await fetch(catalogUrl);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      state.catalog = Array.isArray(data) ? data : [];
+      let loadedChunked = false;
+      const manifestRes = await fetch("./data/catalog_manifest.json");
+      if (manifestRes.ok) {
+        const manifest = await manifestRes.json();
+        const chunks = Array.isArray(manifest.chunks) ? manifest.chunks : [];
+        if (chunks.length > 0) {
+          loadedChunked = true;
+          const firstRes = await fetch(`./data/${chunks[0]}`);
+          if (!firstRes.ok) throw new Error(`HTTP ${firstRes.status}`);
+          const firstData = await firstRes.json();
+          state.catalog = Array.isArray(firstData) ? firstData : [];
+          renderPopularTags();
+          applyFilters({ syncHash: false });
+
+          // Stream remaining chunks in background without blocking first paint
+          (async () => {
+            for (let i = 1; i < chunks.length; i++) {
+              try {
+                const cRes = await fetch(`./data/${chunks[i]}`);
+                if (!cRes.ok) continue;
+                const cData = await cRes.json();
+                if (Array.isArray(cData) && cData.length > 0) {
+                  state.catalog.push(...cData);
+                  renderPopularTags();
+                  applyFilters({ syncHash: false });
+                }
+              } catch {
+                // Continue loading remaining chunks
+              }
+            }
+          })();
+          return;
+        }
+      }
+
+      if (!loadedChunked) {
+        const catalogUrl = state.studioMode ? "./api/catalog" : "./data/catalog.json";
+        const res = await fetch(catalogUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.catalog = Array.isArray(data) ? data : [];
+      }
     } catch (err) {
-      els.resultsSummary.textContent = `Failed to load catalog.json (${err.message}).`;
+      els.resultsSummary.textContent = `Failed to load catalog (${err.message}).`;
       return;
     }
 
