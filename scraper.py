@@ -2007,7 +2007,7 @@ class BandcampScraper:
                 for entry in urls_raw:
                     if self.should_stop():
                         break
-                    if limit is not None and inserted >= limit:
+                    if limit is not None and limit > 0 and inserted >= limit:
                         break
                     album_url = normalize_bandcamp_url(entry.get("url") or "")
                     if not album_url:
@@ -2090,7 +2090,7 @@ class BandcampScraper:
         try:
             query = "SELECT album_url FROM albums WHERE enriched = 0 ORDER BY scraped_at DESC"
             params: Tuple[Any, ...] = ()
-            if limit is not None:
+            if limit is not None and limit > 0:
                 query += " LIMIT ?"
                 params = (int(limit),)
             rows = conn.execute(query, params).fetchall()
@@ -2106,6 +2106,28 @@ class BandcampScraper:
             saved = self.process_release_url(url, force=True)
             if saved:
                 enriched += 1
+                saved_url = normalize_bandcamp_url(saved.get("album_url") or "")
+                orig_url = normalize_bandcamp_url(url)
+                if saved_url and orig_url and saved_url != orig_url:
+                    conn = sqlite3.connect(self.db_path)
+                    try:
+                        conn.execute(
+                            "DELETE FROM albums WHERE album_url = ? AND enriched = 0",
+                            (orig_url,),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+            else:
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    conn.execute(
+                        "UPDATE albums SET enriched = -1 WHERE album_url = ? AND enriched = 0",
+                        (url,),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
         self._emit_progress(f"Enriched {enriched} albums with full Bandcamp metadata.")
         return enriched
 

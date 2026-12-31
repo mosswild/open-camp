@@ -9,6 +9,22 @@ A two-tool Creative Commons music discovery, playlist curation, and YouTube TASL
 
 ---
 
+## Screenshots
+
+### Discover — Light Mode (*Sunlit Indie*) with Scrubbable Bandcamp Player
+![open-camp Discover Light Mode](docs/screenshots/discover-light.png)
+
+### Discover — Dark Mode (*Crate Digger*)
+![open-camp Discover Dark Mode](docs/screenshots/discover-dark.png)
+
+### Playlists — 3-Column Cue Sheet & YouTube TASL Attribution
+![open-camp Playlists Cue Sheet](docs/screenshots/playlists-cuesheet.png)
+
+### Studio Mode — Scheduled Scraper Jobs & Quick URL Lookup
+![open-camp Studio Scraper Settings](docs/screenshots/settings-scraper.png)
+
+---
+
 ## Use Case & Creator Workflow
 
 Finding Creative Commons music on Bandcamp for video editing is normally slowed down by single-tag search limits, unclear license terms, and having to buy/download albums before knowing if they fit an edit. `open-camp` is designed around a 4-stage video creator workflow:

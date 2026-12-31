@@ -82,12 +82,15 @@
 
           <div class="filter-group">
             <label for="sortSelect" class="filter-label">Sort</label>
-            <select id="sortSelect" class="select-control">
-              <option value="recent">Recently Discovered</option>
-              <option value="newest">Newest Release Date</option>
-              <option value="permissive">Most Permissive License</option>
-              <option value="shuffle">Shuffle</option>
-            </select>
+            <div class="inline-create-row">
+              <select id="sortSelect" class="select-control">
+                <option value="recent">Recently Discovered</option>
+                <option value="newest">Newest Release Date</option>
+                <option value="permissive">Most Permissive License</option>
+                <option value="shuffle">Random (Shuffle)</option>
+              </select>
+              <button type="button" id="reshuffleBtn" class="btn btn-xs btn-secondary" title="Reshuffle tracks randomly" aria-label="Reshuffle tracks randomly">🔀</button>
+            </div>
           </div>
 
           <div class="filter-group">
@@ -272,7 +275,7 @@
           <p id="settingsModeLabel" class="muted small-text">Public Mode (Static / GitHub Pages)</p>
         </div>
         <div class="settings-card">
-          <h3>Hidden Tracks &amp; Albums</h3>
+          <h3>Hidden Tracks, Albums &amp; Artists</h3>
           <p id="settingsHiddenCount" class="muted small-text">0 hidden items</p>
           <div class="settings-btn-row">
             <button type="button" id="filterHiddenBtn" class="btn btn-sm btn-primary">Show Hidden Only</button>

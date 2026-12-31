@@ -72,6 +72,7 @@
     activeFilterCount: $("activeFilterCount"),
     filterDeck: $("filterDeck"),
     sortSelect: $("sortSelect"),
+    reshuffleBtn: $("reshuffleBtn"),
     licenseCheckboxes: $("licenseCheckboxes"),
     nypOnlyToggle: $("nypOnlyToggle"),
     stashedOnlyToggle: $("stashedOnlyToggle"),
@@ -277,6 +278,11 @@
     return `${item.albumUrl}::${item.itemType === "track" ? item.trackTitle : "__ALBUM__"}`;
   }
 
+  function artistKey(artist) {
+    const clean = (artist || "").trim().toLowerCase();
+    return clean ? `artist::${clean}` : "";
+  }
+
   function isAlbumStashed(albumUrl) {
     return state.playlists.some((pl) => pl.tracks.some((t) => t.albumUrl === albumUrl));
   }
@@ -295,13 +301,8 @@
   }
 
   function updateStashBadge() {
-    const unique = new Set();
-    for (const pl of state.playlists) {
-      for (const t of pl.tracks) {
-        unique.add(itemKey(t));
-      }
-    }
-    els.stashCountBadge.textContent = String(unique.size);
+    const activeCount = state.playlists.filter((pl) => !pl.isArchived).length;
+    els.stashCountBadge.textContent = String(activeCount);
   }
 
   function createPlaylist(name) {
@@ -422,14 +423,20 @@
     );
   }
 
-  function applyFilters({ syncHash = true } = {}) {
+  function applyFilters({ syncHash = true, preserveView = false } = {}) {
     const f = state.filters;
+    const prevRendered = preserveView ? Math.max(BATCH_SIZE, state.renderedCount) : BATCH_SIZE;
+    const prevScrollY = preserveView ? window.scrollY : 0;
     const q = f.q.trim().toLowerCase();
     const allTracks = getFlattenedTracks();
 
     const filtered = allTracks.filter((entry) => {
       const { album, trackTitle, duration } = entry;
-      const hidden = state.hiddenUrls.has(entry.key) || state.hiddenUrls.has(album.album_url);
+      const aKey = artistKey(album.artist);
+      const hidden =
+        state.hiddenUrls.has(entry.key) ||
+        state.hiddenUrls.has(album.album_url) ||
+        (aKey && state.hiddenUrls.has(aKey));
       if (f.hiddenOnly) {
         if (!hidden) return false;
         if (q) {
@@ -496,6 +503,14 @@
       return true;
     });
 
+    if (f.sort === "shuffle") {
+      for (const entry of filtered) {
+        if (!state.shuffleOrder.has(entry.key)) {
+          state.shuffleOrder.set(entry.key, Math.random());
+        }
+      }
+    }
+
     filtered.sort((a, b) => {
       if (f.sort === "newest") {
         return (b.album.release_date || "").localeCompare(a.album.release_date || "");
@@ -514,16 +529,18 @@
     state.renderedCount = 0;
     state.keyboardIndex = -1;
     els.catalogGrid.innerHTML = "";
-    renderNextBatch();
+    renderNextBatch(prevRendered);
     updateFilterUI();
+    if (preserveView) {
+      requestAnimationFrame(() => window.scrollTo(0, prevScrollY));
+    }
     if (syncHash) writeHashState();
   }
 
-  function updateFilterUI() {
+  function updateResultsSummary() {
     const f = state.filters;
-    const totalCount = state.totalTracksCount ?? getFlattenedTracks().length;
     if (f.hiddenOnly) {
-      els.resultsSummary.innerHTML = `Showing ${state.filtered.length} hidden track${state.filtered.length === 1 ? "" : "s"} <button type="button" id="exitHiddenOnlyBtn" class="btn btn-xs btn-secondary" style="margin-left:0.5rem;">Exit Hidden View</button>`;
+      els.resultsSummary.innerHTML = `Showing ${state.renderedCount.toLocaleString()} of ${state.filtered.length.toLocaleString()} hidden track${state.filtered.length === 1 ? "" : "s"} <button type="button" id="exitHiddenOnlyBtn" class="btn btn-xs btn-secondary" style="margin-left:0.5rem;">Exit Hidden View</button>`;
       const exitBtn = document.getElementById("exitHiddenOnlyBtn");
       if (exitBtn) {
         exitBtn.addEventListener("click", () => {
@@ -532,8 +549,13 @@
         });
       }
     } else {
-      els.resultsSummary.textContent = `Showing ${state.filtered.length} of ${totalCount} tracks`;
+      els.resultsSummary.textContent = `Showing ${state.renderedCount.toLocaleString()} of ${state.filtered.length.toLocaleString()} tracks`;
     }
+  }
+
+  function updateFilterUI() {
+    const f = state.filters;
+    updateResultsSummary();
 
     for (const btn of document.querySelectorAll(".preset-btn")) {
       btn.classList.toggle("active", btn.dataset.preset === f.preset);
@@ -704,9 +726,10 @@
   }
 
   // --- Card Rendering ---
-  function renderNextBatch() {
+  function renderNextBatch(batchSize) {
+    const size = typeof batchSize === "number" && batchSize > 0 ? batchSize : BATCH_SIZE;
     const start = state.renderedCount;
-    const slice = state.filtered.slice(start, start + BATCH_SIZE);
+    const slice = state.filtered.slice(start, start + size);
     const frag = document.createDocumentFragment();
 
     slice.forEach((entry, offset) => {
@@ -717,6 +740,7 @@
     els.catalogGrid.appendChild(frag);
     state.renderedCount += slice.length;
     els.loadMoreWrap.hidden = state.renderedCount >= state.filtered.length;
+    updateResultsSummary();
   }
 
   function buildTrackCard(entry, index) {
@@ -731,7 +755,9 @@
     const durLabel = formatDuration(duration);
     const isTrackHidden = state.hiddenUrls.has(entry.key);
     const isAlbumHidden = state.hiddenUrls.has(album.album_url);
-    const isHidden = isTrackHidden || isAlbumHidden;
+    const aKey = artistKey(album.artist);
+    const isArtistHidden = Boolean(aKey && state.hiddenUrls.has(aKey));
+    const isHidden = isTrackHidden || isAlbumHidden || isArtistHidden;
     const stashed = isTrackStashed(album.album_url, trackTitle);
 
     const coverHtml = album.cover_url
@@ -824,11 +850,14 @@
         state.hiddenUrls.delete(entry.key);
       } else if (isAlbumHidden) {
         state.hiddenUrls.delete(album.album_url);
+      } else if (isArtistHidden) {
+        state.hiddenUrls.delete(aKey);
+        showToast(`Unhid artist "${album.artist}"`);
       } else {
         state.hiddenUrls.add(entry.key);
       }
       saveHidden();
-      applyFilters();
+      applyFilters({ preserveView: true });
     });
 
     const moreWrap = document.createElement("div");
@@ -857,9 +886,31 @@
         state.hiddenUrls.add(album.album_url);
       }
       saveHidden();
-      applyFilters();
+      applyFilters({ preserveView: true });
     });
     moreMenu.appendChild(hideAlbumItem);
+
+    if (aKey) {
+      const hideArtistItem = document.createElement("button");
+      hideArtistItem.type = "button";
+      hideArtistItem.className = "card-more-item";
+      hideArtistItem.textContent = isArtistHidden
+        ? `Unhide Artist (${album.artist})`
+        : `Hide Artist (${album.artist})`;
+      hideArtistItem.addEventListener("click", () => {
+        moreMenu.hidden = true;
+        if (isArtistHidden) {
+          state.hiddenUrls.delete(aKey);
+          showToast(`Unhid artist "${album.artist}"`);
+        } else {
+          state.hiddenUrls.add(aKey);
+          showToast(`Hidden all tracks by "${album.artist}"`);
+        }
+        saveHidden();
+        applyFilters({ preserveView: true });
+      });
+      moreMenu.appendChild(hideArtistItem);
+    }
 
     moreBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -940,7 +991,9 @@
       iframe.title = `Bandcamp player for ${title}`;
       iframe.seamless = true;
       const embedKind = (album.album_url || "").includes("/track/") ? "track" : "album";
-      iframe.src = `https://bandcamp.com/EmbeddedPlayer/${embedKind}=${encodeURIComponent(album.embed_id)}/size=small/bgcol=1e211f/linkcol=4e8a63/transparent=true/`;
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      const bgcol = isDark ? "1e211f" : "f6f3ee";
+      iframe.src = `https://bandcamp.com/EmbeddedPlayer/${embedKind}=${encodeURIComponent(album.embed_id)}/size=large/bgcol=${bgcol}/linkcol=4e8a63/tracklist=false/artwork=small/transparent=true/`;
       els.playerEmbedWrap.appendChild(iframe);
     } else {
       if (playerMetaEl) playerMetaEl.classList.remove("compact");
@@ -1034,7 +1087,7 @@
     savePlaylists();
     els.stashDialog.close();
     showToast("Saved to playlists");
-    applyFilters({ syncHash: false });
+    applyFilters({ syncHash: false, preserveView: true });
   }
 
   // --- Studio Mode Helpers ---
@@ -1567,10 +1620,18 @@
       state.filters.sort = e.target.value;
       if (e.target.value === "shuffle") {
         state.shuffleOrder.clear();
-        getFlattenedTracks().forEach((entry) => state.shuffleOrder.set(entry.key, Math.random()));
       }
       applyFilters();
     });
+
+    if (els.reshuffleBtn) {
+      els.reshuffleBtn.addEventListener("click", () => {
+        state.filters.sort = "shuffle";
+        els.sortSelect.value = "shuffle";
+        state.shuffleOrder.clear();
+        applyFilters();
+      });
+    }
 
     els.tagModeToggle.addEventListener("click", () => {
       state.filters.tagMode = state.filters.tagMode === "AND" ? "OR" : "AND";
@@ -1632,8 +1693,14 @@
     els.openPlaylistsBtn.addEventListener("click", () => switchView("playlists"));
 
     els.openSettingsBtn.addEventListener("click", () => {
-      const n = state.hiddenUrls.size;
-      els.settingsHiddenCount.textContent = `${n} hidden item${n === 1 ? "" : "s"}`;
+      const hiddenArr = [...state.hiddenUrls];
+      const artistCount = hiddenArr.filter((k) => k.startsWith("artist::")).length;
+      const itemCount = hiddenArr.length - artistCount;
+      const n = hiddenArr.length;
+      const parts = [];
+      if (itemCount > 0 || artistCount === 0) parts.push(`${itemCount} hidden track/album${itemCount === 1 ? "" : "s"}`);
+      if (artistCount > 0) parts.push(`${artistCount} hidden artist${artistCount === 1 ? "" : "s"}`);
+      els.settingsHiddenCount.textContent = parts.join(" · ");
       els.filterHiddenBtn.textContent = state.filters.hiddenOnly ? "Exit Hidden View" : "Show Hidden Only";
       els.filterHiddenBtn.disabled = n === 0 && !state.filters.hiddenOnly;
       els.clearHiddenBtn.disabled = n === 0;
