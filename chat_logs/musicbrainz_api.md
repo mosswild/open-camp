@@ -60,10 +60,6 @@ scraper.seed_from_musicbrainz(
 ## Key Takeaways
 
 - MusicBrainz folk releases **DO have Bandcamp URLs**
-- Rate limiting is the only blocker (solved with API key)
-- Scraper works correctly with both release-group and release-level relations
-- Database deduplication prevents duplicate entries
-
----
-
-**Ready to continue with API key testing when you have your key!**
+- **Rate limiting clarification (updated):** MusicBrainz's public WS/2 REST API does **not** use an API key to bypass the ~1 req/sec rate limit (the MetaBrainz *Live Data Feed Access Token* is only for database replication dumps, not WS/2 queries). Rate limiting is handled instead by sending a descriptive `User-Agent`, polite pacing + `503` exponential retry backoff in `_mb_get()`, and `seen_mbids` SQLite caching so repeat runs skip previously inspected releases. `MUSICBRAINZ_API_KEY` can be left blank in `.env`.
+- Scraper works correctly with Creative Commons URL relationships (`/ws/2/url`) and royalty-free/DMCA-safe tag queries (`/ws/2/release`)
+- Database deduplication (`album_url` + `seen_mbids`) prevents duplicate entries and redundant MusicBrainz API calls
