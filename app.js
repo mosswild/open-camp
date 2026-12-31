@@ -1966,8 +1966,33 @@
       }));
       const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(delta))));
       const returnUrl = encodeURIComponent(location.origin + location.pathname);
-      location.href = `${serverUrl}/sync?return=${returnUrl}#data=${encoded}`;
+      location.href = `${serverUrl}/sync?return=${returnUrl}#data=${encodeURIComponent(encoded)}`;
     });
+  }
+
+  function consumeSyncResult() {
+    const m = location.hash.match(/(?:^#|&)sync_result=([^&]+)/);
+    if (!m) return false;
+    try {
+      const b64 = decodeURIComponent(m[1]);
+      const merged = JSON.parse(decodeURIComponent(escape(atob(b64))));
+      if (Array.isArray(merged) && merged.length > 0) {
+        state.playlists = merged;
+        localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(state.playlists));
+        const nowIso = new Date().toISOString();
+        localStorage.setItem(STORAGE_KEYS.lastSyncedAt, nowIso);
+        updateStashBadge();
+        updateSyncUI();
+        history.replaceState(null, "", location.pathname + location.search);
+        const totalTracks = state.playlists.reduce((s, p) => s + (p.tracks?.length || 0), 0);
+        showToast(`Synced ${state.playlists.length} playlists (${totalTracks} tracks) with Home Server`);
+        return true;
+      }
+    } catch {
+      showToast("Failed to apply sync result from Home Server");
+    }
+    history.replaceState(null, "", location.pathname + location.search);
+    return false;
   }
 
   // --- Bootstrap ---
@@ -1975,6 +2000,7 @@
     applyTheme(localStorage.getItem(STORAGE_KEYS.theme) || "light");
     loadPlaylists();
     loadHidden();
+    consumeSyncResult();
     updateStashBadge();
     setupDialogFallbacks();
     setupKeyboardShortcuts();
@@ -1987,6 +2013,15 @@
       if (healthRes.ok) {
         state.studioMode = true;
         els.modeBadge.hidden = false;
+        const plRes = await fetch("./api/playlists");
+        if (plRes.ok) {
+          const serverPls = await plRes.json();
+          if (Array.isArray(serverPls) && serverPls.length > 0) {
+            state.playlists = serverPls;
+            localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(state.playlists));
+            updateStashBadge();
+          }
+        }
       }
     } catch {
       // Public Mode (static hosting)

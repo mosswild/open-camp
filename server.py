@@ -606,8 +606,8 @@ def sync_bridge(return_url: str = "") -> str:
     (async () => {
       const params = new URLSearchParams(location.search);
       const ret = params.get("return") || "/";
-      const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
-      const rawData = hashParams.get("data");
+      const match = location.hash.match(/(?:^#|&)data=([^&]+)/);
+      const rawData = match ? decodeURIComponent(match[1]) : "";
       let incoming = [];
       if (rawData) {
         try {
@@ -624,7 +624,7 @@ def sync_bridge(return_url: str = "") -> str:
       });
       const json = await res.json();
       const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(json.playlists || []))));
-      location.href = ret + "#sync_result=" + encoded;
+      location.href = ret + "#sync_result=" + encodeURIComponent(encoded);
     })();
   </script>
 </body>
