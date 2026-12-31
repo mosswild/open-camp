@@ -105,7 +105,7 @@ def get_config_path(data_dir: Optional[str] = None) -> str:
                 f.write(data)
         except OSError:
             return repo_cfg
-    return runtime_cfg if os.path.exists(runtime_cfg) else repo_cfg
+    return runtime_cfg
 
 
 def get_catalog_paths(data_dir: Optional[str] = None) -> List[str]:
