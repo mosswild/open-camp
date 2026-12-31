@@ -109,15 +109,14 @@ def get_config_path(data_dir: Optional[str] = None) -> str:
 
 
 def get_catalog_paths(data_dir: Optional[str] = None) -> List[str]:
-    """Return all catalog.json locations to keep in sync (repo data/ and DATA_DIR)."""
+    """Return all catalog.json locations to keep in sync (DATA_DIR first, then repo data/)."""
     paths = []
-    os.makedirs(REPO_DATA_DIR, exist_ok=True)
-    repo_cat = os.path.join(REPO_DATA_DIR, "catalog.json")
-    paths.append(repo_cat)
     d = data_dir or os.environ.get("DATA_DIR", DEFAULT_DATA_DIR)
+    os.makedirs(d, exist_ok=True)
+    paths.append(os.path.join(d, "catalog.json"))
     if os.path.abspath(d) != os.path.abspath(REPO_DATA_DIR):
-        os.makedirs(d, exist_ok=True)
-        paths.append(os.path.join(d, "catalog.json"))
+        os.makedirs(REPO_DATA_DIR, exist_ok=True)
+        paths.append(os.path.join(REPO_DATA_DIR, "catalog.json"))
     return paths
 
 
