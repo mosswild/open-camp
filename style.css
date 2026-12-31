@@ -1585,3 +1585,7 @@ textarea::placeholder {
   border-top: 1px solid var(--border);
 }
 
+.license-badge {
+  cursor: help;
+}
+

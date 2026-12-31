@@ -26,6 +26,21 @@
     "Royalty-Free": 8,
   };
 
+  const LICENSE_TOOLTIPS = {
+    "CC0": "Public Domain (CC0): Free for monetized & non-monetized YouTube videos. No credit required (though always appreciated).",
+    "CC BY": "Attribution (CC BY): Safe for monetized & non-monetized YouTube videos. Credit the artist in your description (use Copy Credit).",
+    "CC BY-SA": "Attribution-ShareAlike (CC BY-SA): Safe for monetized YouTube videos with credit, but your video must also be shared under CC BY-SA.",
+    "CC BY-ND": "Attribution-NoDerivatives (CC BY-ND): Caution for YouTube — syncing music to video is generally considered a derivative work unless the artist permits it.",
+    "CC BY-NC": "Attribution-NonCommercial (CC BY-NC): Safe for non-monetized YouTube videos with credit. Do not monetize (no AdSense or sponsorships).",
+    "CC BY-NC-SA": "Attribution-NonCommercial-ShareAlike (CC BY-NC-SA): Non-monetized YouTube videos only, with credit, and your video must also be shared under CC BY-NC-SA.",
+    "CC BY-NC-ND": "Attribution-NonCommercial-NoDerivatives (CC BY-NC-ND): Non-monetized only, and syncing to video is generally restricted as a derivative work.",
+    "Royalty-Free": "Royalty-Free / DMCA-Safe: Artist declares this safe for YouTube & streams. Check the Bandcamp page for any specific credit or monetization notes.",
+  };
+
+  function getLicenseTooltip(licenseType) {
+    return LICENSE_TOOLTIPS[licenseType] || `${licenseType}: Check the Bandcamp page for license terms.`;
+  }
+
   const BATCH_SIZE = 48;
 
   const state = {
@@ -793,7 +808,7 @@
       </div>
       <div class="card-tags">${tagsHtml}</div>
       <div class="badge-row">
-        <span class="license-badge ${licenseBadgeClass(album.license_type)}">${escapeHtml(album.license_type)}${album.license_version ? ` ${escapeHtml(album.license_version)}` : ""}</span>
+        <span class="license-badge ${licenseBadgeClass(album.license_type)}" title="${escapeHtml(getLicenseTooltip(album.license_type))}">${escapeHtml(album.license_type)}${album.license_version ? ` ${escapeHtml(album.license_version)}` : ""}</span>
         ${durLabel ? `<span class="meta-pill meta-dur">${escapeHtml(durLabel)}</span>` : ""}
         ${priceLabel ? `<span class="meta-pill">${escapeHtml(priceLabel)}</span>` : ""}
         ${usedHtml}
@@ -972,6 +987,7 @@
     els.playerArtist.textContent = album.artist;
     els.playerLicense.textContent = `${album.license_type}${album.license_version ? ` ${album.license_version}` : ""}`;
     els.playerLicense.className = `license-badge ${licenseBadgeClass(album.license_type)}`;
+    els.playerLicense.title = getLicenseTooltip(album.license_type);
     els.playerBandcampLink.href = (track && track.track_url) || album.album_url;
 
     if (album.cover_url) {
@@ -1349,7 +1365,7 @@
         <div class="pl-item-top">
           <div>
             <strong>${escapeHtml(displayTitle)}</strong>
-            <div class="muted small-text">${escapeHtml(item.artist)} · <span class="license-badge ${licenseBadgeClass(item.licenseType)}">${escapeHtml(item.licenseType)}</span></div>
+            <div class="muted small-text">${escapeHtml(item.artist)} · <span class="license-badge ${licenseBadgeClass(item.licenseType)}" title="${escapeHtml(getLicenseTooltip(item.licenseType))}">${escapeHtml(item.licenseType)}</span></div>
           </div>
           <div class="header-actions">
             <button type="button" class="btn btn-xs btn-secondary pl-play-btn">▶</button>
