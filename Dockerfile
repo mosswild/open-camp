@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY index.html app.js style.css manifest.json scraper.py server.py ./
 COPY data ./data
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV PORT=8080 \
     DATA_DIR=/config/data \
