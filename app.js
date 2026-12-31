@@ -41,6 +41,44 @@
     return LICENSE_TOOLTIPS[licenseType] || `${licenseType}: Check the Bandcamp page for license terms.`;
   }
 
+  function formatIsoDate(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 10);
+    return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  function buildAlbumInfoHtml(album) {
+    const sourceMap = {
+      "cc-bc": "cc-bc Dataset",
+      ccbc: "cc-bc Dataset",
+      musicbrainz: "MusicBrainz CC",
+      bandcamp: "Bandcamp",
+    };
+    const rawSource = (album.source || "bandcamp").toLowerCase();
+    const sourceLabel = sourceMap[rawSource] || album.source || "Bandcamp";
+    const enrichNote = album.enriched === false ? " · unenriched" : "";
+    const ingested = formatIsoDate(album.scraped_at) || "Unknown";
+    const released = album.release_date ? formatIsoDate(album.release_date) : "";
+    const trackCount = Array.isArray(album.tracks) ? album.tracks.length : 0;
+
+    const rows = [
+      `<div><span class="info-k">Ingested:</span> ${escapeHtml(ingested)}</div>`,
+      `<div><span class="info-k">Source:</span> ${escapeHtml(sourceLabel)}${escapeHtml(enrichNote)}</div>`,
+    ];
+    if (released) {
+      rows.push(`<div><span class="info-k">Released:</span> ${escapeHtml(released)}</div>`);
+    }
+    if (album.title) {
+      rows.push(`<div><span class="info-k">Album:</span> ${escapeHtml(album.title)}${trackCount > 1 ? ` (${trackCount} tracks)` : ""}</div>`);
+    }
+    if (album.custom_credit_note) {
+      rows.push(`<div><span class="info-k">Note:</span> ${escapeHtml(album.custom_credit_note)}</div>`);
+    }
+
+    return `<span class="card-info-wrap"><button type="button" class="card-info-btn" aria-label="Track &amp; album info">i</button><span class="card-info-popover" role="tooltip">${rows.join("")}</span></span>`;
+  }
+
   const BATCH_SIZE = 48;
 
   const state = {
@@ -812,6 +850,7 @@
         ${durLabel ? `<span class="meta-pill meta-dur">${escapeHtml(durLabel)}</span>` : ""}
         ${priceLabel ? `<span class="meta-pill">${escapeHtml(priceLabel)}</span>` : ""}
         ${usedHtml}
+        ${buildAlbumInfoHtml(album)}
       </div>
     `;
 
