@@ -1488,6 +1488,7 @@
     const payload = {
       exportedAt: new Date().toISOString(),
       playlists: state.playlists,
+      hiddenUrls: [...state.hiddenUrls],
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -1505,14 +1506,37 @@
         const parsed = JSON.parse(String(reader.result || "{}"));
         const incoming = Array.isArray(parsed) ? parsed : parsed.playlists;
         if (!Array.isArray(incoming)) throw new Error("Invalid format");
-        state.playlists = incoming;
-        loadPlaylists(); // ensure default exists
+        state.playlists = incoming.map((pl) => ({
+          id: pl.id || `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: pl.name || "Untitled Playlist",
+          isPinned: Boolean(pl.isPinned),
+          isArchived: Boolean(pl.isArchived),
+          bandcampUrl: pl.bandcampUrl || "",
+          updatedAt: pl.updatedAt || new Date().toISOString(),
+          tracks: Array.isArray(pl.tracks) ? pl.tracks : [],
+        }));
+        if (!state.playlists.some((p) => p.id === "default")) {
+          state.playlists.unshift({
+            id: "default",
+            name: "General Stash",
+            isPinned: true,
+            isArchived: false,
+            bandcampUrl: "",
+            updatedAt: new Date().toISOString(),
+            tracks: [],
+          });
+        }
+        if (Array.isArray(parsed.hiddenUrls)) {
+          for (const h of parsed.hiddenUrls) state.hiddenUrls.add(h);
+          saveHidden();
+        }
         savePlaylists();
-        loadPlaylists();
+        updateStashBadge();
         renderPlaylistsSidebar();
         renderSelectedPlaylist();
-        applyFilters({ syncHash: false });
-        showToast("Imported playlists successfully");
+        applyFilters({ syncHash: false, preserveView: true });
+        const trackCount = state.playlists.reduce((sum, p) => sum + p.tracks.length, 0);
+        showToast(`Imported ${state.playlists.length} playlists (${trackCount} tracks)`);
       } catch {
         showToast("Invalid playlists JSON file");
       }
