@@ -1659,6 +1659,20 @@
       els.mobileFilterToggle.setAttribute("aria-expanded", String(open));
     });
 
+    // Tap-to-toggle license tooltips and info (i) popovers on mobile/touch
+    document.addEventListener("click", (e) => {
+      const licBadge = e.target.closest(".license-badge[data-tooltip]");
+      const infoBtn = e.target.closest(".card-info-btn");
+      const targetEl = licBadge || (infoBtn ? infoBtn.closest(".card-info-wrap") : null);
+      for (const openEl of document.querySelectorAll(".license-badge.is-open, .card-info-wrap.is-open")) {
+        if (openEl !== targetEl) openEl.classList.remove("is-open");
+      }
+      if (targetEl) {
+        e.stopPropagation();
+        targetEl.classList.toggle("is-open");
+      }
+    });
+
     for (const btn of document.querySelectorAll(".preset-btn")) {
       btn.addEventListener("click", () => {
         const p = btn.dataset.preset;

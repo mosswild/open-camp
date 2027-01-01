@@ -1617,8 +1617,17 @@ textarea::placeholder {
 }
 
 .license-badge[data-tooltip]:hover::after,
-.license-badge[data-tooltip]:focus-visible::after {
+.license-badge[data-tooltip]:focus-visible::after,
+.license-badge[data-tooltip].is-open::after {
   display: block;
+}
+
+@media (max-width: 640px) {
+  .license-badge[data-tooltip]::after {
+    left: 0;
+    transform: none;
+    max-width: min(290px, calc(100vw - 2rem));
+  }
 }
 
 .card-info-wrap {
@@ -1678,7 +1687,8 @@ textarea::placeholder {
 }
 
 .card-info-wrap:hover .card-info-popover,
-.card-info-wrap:focus-within .card-info-popover {
+.card-info-wrap:focus-within .card-info-popover,
+.card-info-wrap.is-open .card-info-popover {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
