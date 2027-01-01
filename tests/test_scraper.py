@@ -835,6 +835,15 @@ class TestScraperUnit(unittest.TestCase):
         by_url = {a["album_url"]: a for a in sc.get_all_albums(self.db_path)}
         self.assertEqual(by_url["https://rfband.bandcamp.com/album/stream-safe"]["license_type"], "Royalty-Free")
 
+    def test_negative_tag_exclusions_in_scraper(self):
+        inc, exc = sc.parse_tag_filter(["folk", "acoustic", "-metal", " -noise "])
+        self.assertEqual(inc, {"folk", "acoustic"})
+        self.assertEqual(exc, {"metal", "noise"})
+        self.assertTrue(sc.matches_tag_filter({"folk", "indie"}, inc, exc))
+        self.assertFalse(sc.matches_tag_filter({"folk", "metal"}, inc, exc))
+        self.assertTrue(sc.matches_tag_filter({"jazz"}, set(), exc))
+        self.assertFalse(sc.matches_tag_filter({"noise"}, set(), exc))
+
 
 if __name__ == "__main__":
     unittest.main()

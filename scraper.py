@@ -162,6 +162,36 @@ def save_scraper_config(cfg: Dict[str, Any], data_dir: Optional[str] = None) -> 
     return merged
 
 
+def parse_tag_filter(tags: Optional[Any]) -> Tuple[Set[str], Set[str]]:
+    """Split a tag list/set into (include_tags, exclude_tags) where '-tag' excludes 'tag'."""
+    include_tags: Set[str] = set()
+    exclude_tags: Set[str] = set()
+    for raw in (tags or []):
+        clean = str(raw).strip().lower()
+        if not clean:
+            continue
+        if clean.startswith("-"):
+            neg = clean[1:].strip()
+            if neg:
+                exclude_tags.add(neg)
+        else:
+            include_tags.add(clean)
+    return include_tags, exclude_tags
+
+
+def matches_tag_filter(
+    item_tags: Set[str],
+    include_tags: Set[str],
+    exclude_tags: Set[str],
+) -> bool:
+    """Return True if item_tags has no excluded tags and matches at least one include tag (if any)."""
+    if exclude_tags and (item_tags & exclude_tags):
+        return False
+    if include_tags and not (item_tags & include_tags):
+        return False
+    return True
+
+
 def normalize_bandcamp_url(url: str) -> str:
     """Strip query params/fragments and normalize scheme/trailing slash."""
     if not url:
@@ -1495,9 +1525,10 @@ class BandcampScraper:
             return None
 
         if tag_filter:
+            inc_tags, exc_tags = parse_tag_filter(tag_filter)
             album_tags = {t.lower() for t in (album.get("tags") or [])}
             combined_tags = album_tags | (extra_tags or set())
-            if not (combined_tags & tag_filter):
+            if not matches_tag_filter(combined_tags, inc_tags, exc_tags):
                 self._mark_seen(norm_url, "filtered_tags")
                 self._emit_progress(
                     f"Skipped (tags don't match filter): {album['artist']} - {album['title']}"
@@ -1793,9 +1824,9 @@ class BandcampScraper:
     def scrape_priority_tags(self, priority_tags: List[str], limit: int = 250) -> List[Dict[str, Any]]:
         """Pair license tags with priority genre tags in order until `limit` new albums are saved."""
         saved: List[Dict[str, Any]] = []
-        clean_genres = [t.strip().lower() for t in priority_tags if t.strip()]
-        if not clean_genres:
-            clean_genres = ["ambient", "instrumental", "folk"]
+        inc_tags, exc_tags = parse_tag_filter(priority_tags)
+        clean_genres = sorted(inc_tags) if inc_tags else ["ambient", "instrumental", "folk"]
+        exc_filter = {f"-{t}" for t in exc_tags} if exc_tags else None
 
         tag_pairs: List[List[str]] = []
         for lic_tag in LICENSE_TAG_SEEDS:
@@ -1823,7 +1854,7 @@ class BandcampScraper:
                     if self.is_url_seen(cand):
                         self.skipped_seen_count += 1
                         continue
-                    res = self.process_release_url(cand)
+                    res = self.process_release_url(cand, tag_filter=exc_filter)
                     if res:
                         saved.append(res)
         return saved
@@ -1997,7 +2028,7 @@ class BandcampScraper:
         urls_resp.raise_for_status()
         urls_raw = urls_resp.json()
 
-        filter_tags = {t.strip().lower() for t in (priority_tags or []) if t.strip()}
+        inc_tags, exc_tags = parse_tag_filter(priority_tags)
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         inserted = 0
         conn = sqlite3.connect(self.db_path)
@@ -2030,7 +2061,7 @@ class BandcampScraper:
 
                     if self.target_licenses and lic_type not in self.target_licenses:
                         continue
-                    if filter_tags and not (set(item_tags) & filter_tags):
+                    if (inc_tags or exc_tags) and not matches_tag_filter(set(item_tags), inc_tags, exc_tags):
                         continue
 
                     raw_title = (entry.get("title") or "").strip()
@@ -2332,7 +2363,8 @@ class BandcampScraper:
                     cached_url = cached_mbid["album_url"]
                     cached_tags = set(cached_mbid["tags"])
                     if cached_mbid["status"] == "tag_mismatch" and cached_url:
-                        if tag_filter and not (tag_filter & cached_tags):
+                        inc_mb, exc_mb = parse_tag_filter(tag_filter)
+                        if tag_filter and not matches_tag_filter(cached_tags, inc_mb, exc_mb):
                             self.skipped_seen_count += 1
                             continue
                         if self.is_url_seen(cached_url) or cached_url in catalog_urls:
