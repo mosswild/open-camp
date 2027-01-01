@@ -1586,7 +1586,39 @@ textarea::placeholder {
 }
 
 .license-badge {
+  position: relative;
   cursor: help;
+}
+
+.license-badge[data-tooltip]::after {
+  content: attr(data-tooltip);
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  width: max-content;
+  min-width: 220px;
+  max-width: 290px;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.license-badge[data-tooltip]:hover::after,
+.license-badge[data-tooltip]:focus-visible::after {
+  display: block;
 }
 
 .card-info-wrap {

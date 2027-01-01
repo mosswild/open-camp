@@ -846,7 +846,7 @@
       </div>
       <div class="card-tags">${tagsHtml}</div>
       <div class="badge-row">
-        <span class="license-badge ${licenseBadgeClass(album.license_type)}" title="${escapeHtml(getLicenseTooltip(album.license_type))}">${escapeHtml(album.license_type)}${album.license_version ? ` ${escapeHtml(album.license_version)}` : ""}</span>
+        <span class="license-badge ${licenseBadgeClass(album.license_type)}" data-tooltip="${escapeHtml(getLicenseTooltip(album.license_type))}" tabindex="0">${escapeHtml(album.license_type)}${album.license_version ? ` ${escapeHtml(album.license_version)}` : ""}</span>
         ${durLabel ? `<span class="meta-pill meta-dur">${escapeHtml(durLabel)}</span>` : ""}
         ${priceLabel ? `<span class="meta-pill">${escapeHtml(priceLabel)}</span>` : ""}
         ${usedHtml}
@@ -1026,7 +1026,7 @@
     els.playerArtist.textContent = album.artist;
     els.playerLicense.textContent = `${album.license_type}${album.license_version ? ` ${album.license_version}` : ""}`;
     els.playerLicense.className = `license-badge ${licenseBadgeClass(album.license_type)}`;
-    els.playerLicense.title = getLicenseTooltip(album.license_type);
+    els.playerLicense.dataset.tooltip = getLicenseTooltip(album.license_type);
     els.playerBandcampLink.href = (track && track.track_url) || album.album_url;
 
     if (album.cover_url) {
@@ -1404,7 +1404,7 @@
         <div class="pl-item-top">
           <div>
             <strong>${escapeHtml(displayTitle)}</strong>
-            <div class="muted small-text">${escapeHtml(item.artist)} · <span class="license-badge ${licenseBadgeClass(item.licenseType)}" title="${escapeHtml(getLicenseTooltip(item.licenseType))}">${escapeHtml(item.licenseType)}</span></div>
+            <div class="muted small-text">${escapeHtml(item.artist)} · <span class="license-badge ${licenseBadgeClass(item.licenseType)}" data-tooltip="${escapeHtml(getLicenseTooltip(item.licenseType))}" tabindex="0">${escapeHtml(item.licenseType)}</span></div>
           </div>
           <div class="header-actions">
             <button type="button" class="btn btn-xs btn-secondary pl-play-btn">▶</button>
