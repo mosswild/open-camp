@@ -1049,7 +1049,19 @@
       const embedKind = (album.album_url || "").includes("/track/") ? "track" : "album";
       const isDark = document.documentElement.getAttribute("data-theme") === "dark";
       const bgcol = isDark ? "1e211f" : "f6f3ee";
-      iframe.src = `https://bandcamp.com/EmbeddedPlayer/${embedKind}=${encodeURIComponent(album.embed_id)}/size=large/bgcol=${bgcol}/linkcol=4e8a63/tracklist=false/artwork=small/transparent=true/`;
+      let trackParam = "";
+      if (embedKind === "album" && track && Array.isArray(album.tracks) && album.tracks.length > 1) {
+        const idx = album.tracks.findIndex(
+          (t) =>
+            t === track ||
+            (t.track_url && track.track_url && t.track_url === track.track_url) ||
+            t.title === track.title
+        );
+        if (idx >= 0) {
+          trackParam = `t=${idx + 1}/`;
+        }
+      }
+      iframe.src = `https://bandcamp.com/EmbeddedPlayer/${embedKind}=${encodeURIComponent(album.embed_id)}/size=large/bgcol=${bgcol}/linkcol=4e8a63/tracklist=false/artwork=small/${trackParam}transparent=true/`;
       els.playerEmbedWrap.appendChild(iframe);
     } else {
       if (playerMetaEl) playerMetaEl.classList.remove("compact");
