@@ -303,9 +303,14 @@
             <input type="url" id="homeServerUrlInput" placeholder="http://192.168.1.x:8080">
             <button type="button" id="saveServerUrlBtn" class="btn btn-sm btn-secondary">Save</button>
           </div>
-          <button type="button" id="syncHomeServerBtn" class="btn btn-sm btn-primary full-width" hidden>
-            ⇄ Sync with Home Server
-          </button>
+          <div class="settings-btn-row full-width">
+            <button type="button" id="syncHomeServerBtn" class="btn btn-sm btn-primary" style="flex:1;" hidden>
+              ⇄ Sync with Home Server
+            </button>
+            <a id="openHomeServerBtn" class="btn btn-sm btn-secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>
+              ↗ Open Home Server
+            </a>
+          </div>
           <p id="lastSyncedLabel" class="muted small-text" hidden></p>
         </div>
       </section>

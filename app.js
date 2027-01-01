@@ -167,6 +167,7 @@
     homeServerUrlInput: $("homeServerUrlInput"),
     saveServerUrlBtn: $("saveServerUrlBtn"),
     syncHomeServerBtn: $("syncHomeServerBtn"),
+    openHomeServerBtn: $("openHomeServerBtn"),
     lastSyncedLabel: $("lastSyncedLabel"),
     settingsDialog: $("settingsDialog"),
     settingsTabGeneral: $("settingsTabGeneral"),
@@ -1531,6 +1532,10 @@
     const last = localStorage.getItem(STORAGE_KEYS.lastSyncedAt) || "";
     els.homeServerUrlInput.value = url;
     els.syncHomeServerBtn.hidden = !url;
+    if (els.openHomeServerBtn) {
+      els.openHomeServerBtn.hidden = !url;
+      els.openHomeServerBtn.href = url || "#";
+    }
     if (last) {
       els.lastSyncedLabel.hidden = false;
       els.lastSyncedLabel.textContent = `Last synced: ${last}`;
